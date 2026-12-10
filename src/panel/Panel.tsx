@@ -41,6 +41,9 @@ export function Panel() {
   const [err, setErr] = useState<string | null>(null);
   const net = useNetwork();
   const [noiseFilter, setNoiseFilter] = useState(true);
+  useEffect(() => {
+    if (agentRef.current) agentRef.current.netState = net.state;
+  }, [net.state]);
   const [health, setHealth] = useState({ micDead: false, slow: false, waitS: 0 });
 
   const videoRef = useRef<HTMLVideoElement>(null);

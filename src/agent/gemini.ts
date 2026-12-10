@@ -45,16 +45,34 @@ Rules:
  * Draw a labeled coordinate grid (0–1000 on both axes, lines every 100, ticks every 50)
  * on the screenshot so the model can read off exact click positions.
  */
-async function withGrid(b64: string): Promise<string> {
+/** Tiny grayscale thumbnail used to detect whether the screen changed since the last frame. */
+function thumb(img: HTMLImageElement): Uint8Array {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 36;
+  const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  ctx.drawImage(img, 0, 0, 64, 36);
+  const d = ctx.getImageData(0, 0, 64, 36).data;
+  const out = new Uint8Array(64 * 36);
+  for (let i = 0; i < out.length; i++) out[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+  return out;
+}
+
+async function loadImage(b64: string) {
   const img = new Image();
   img.src = `data:image/jpeg;base64,${b64}`;
   await img.decode();
-  const W = img.naturalWidth, H = img.naturalHeight;
+  return img;
+}
+
+async function withGrid(img: HTMLImageElement, maxW: number, quality: number): Promise<string> {
+  const scale = Math.min(1, maxW / img.naturalWidth);
+  const W = Math.round(img.naturalWidth * scale), H = Math.round(img.naturalHeight * scale);
   const c = document.createElement("canvas");
   c.width = W;
   c.height = H;
   const ctx = c.getContext("2d")!;
-  ctx.drawImage(img, 0, 0);
+  ctx.drawImage(img, 0, 0, W, H);
   ctx.lineWidth = 1;
   for (let v = 50; v < 1000; v += 50) {
     const major = v % 100 === 0;
@@ -80,7 +98,7 @@ async function withGrid(b64: string): Promise<string> {
     label(`y${v}`, 2, y + 2);
     label(`y${v}`, W - 40, y + 2);
   }
-  return c.toDataURL("image/jpeg", 0.7).split(",")[1];
+  return c.toDataURL("image/jpeg", quality).split(",")[1];
 }
 
 export type AgentStatus = "off" | "connecting" | "listening" | "thinking" | "speaking";
@@ -171,8 +189,9 @@ export class ByteAgent {
     await this.mic.start((b64) => {
       if (this.alive) this.session?.sendRealtimeInput({ audio: { data: b64, mimeType: "audio/pcm;rate=16000" } });
     });
-    this.pushFrame();
-    this.frameTimer = window.setInterval(() => this.pushFrame(), 1500);
+    this.lastThumb = undefined;
+    this.pushFrame(true);
+    this.frameTimer = window.setInterval(() => this.pushFrame(false), 500);
     // a session that stays up for 20s counts as healthy again
     setTimeout(() => this.alive && (this.retries = 0), 20000);
   }
@@ -191,14 +210,51 @@ export class ByteAgent {
     this.ev.status("off");
   }
 
+  /** network grade from the panel; drives frame size / quality / rate */
+  netState: "good" | "ok" | "weak" | "offline" | "checking" = "good";
+  /** stats for the panel */
+  frameStats = { sent: 0, skipped: 0, lastKB: 0 };
+  private lastThumb?: Uint8Array;
+  private lastSentAt = 0;
+
+  private get frameProfile() {
+    switch (this.netState) {
+      case "weak":
+      case "offline":
+        return { maxW: 800, q: 0.4, every: 4500 };
+      case "ok":
+        return { maxW: 1024, q: 0.5, every: 2500 };
+      default:
+        return { maxW: 1024, q: 0.55, every: 1500 };
+    }
+  }
+
   private framing = false;
-  async pushFrame() {
+  /** force=true after actions (always send); timer ticks skip unchanged screens. */
+  async pushFrame(force = true) {
     if (!this.alive || this.framing || !("__TAURI_INTERNALS__" in window)) return; // screen capture is app-only
+    const prof = this.frameProfile;
+    const now = performance.now();
+    if (!force && now - this.lastSentAt < prof.every) return;
     this.framing = true;
     try {
       trackFrontmost();
       const raw = await invoke<string>("capture_screen");
-      const data = await withGrid(raw).catch(() => raw);
+      const img = await loadImage(raw);
+      const th = thumb(img);
+      if (!force && this.lastThumb && now - this.lastSentAt < 10000) {
+        let diff = 0;
+        for (let i = 0; i < th.length; i++) diff += Math.abs(th[i] - this.lastThumb[i]);
+        if (diff / th.length < 1.5) {
+          this.frameStats.skipped++;
+          return; // screen unchanged — save bandwidth
+        }
+      }
+      const data = await withGrid(img, prof.maxW, prof.q).catch(() => raw);
+      this.lastThumb = th;
+      this.lastSentAt = performance.now();
+      this.frameStats.sent++;
+      this.frameStats.lastKB = Math.round((data.length * 3) / 4 / 1024);
       this.session?.sendRealtimeInput({ video: { data, mimeType: "image/jpeg" } });
     } catch (e) {
       console.warn("frame failed", e);
