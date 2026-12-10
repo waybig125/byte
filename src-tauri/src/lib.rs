@@ -83,6 +83,8 @@ pub fn run() {
             system::open_path,
             system::frontmost_app,
             system::activate_app,
+            system::app_at_point,
+            system::activate_pid,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Byte");

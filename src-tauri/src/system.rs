@@ -117,3 +117,41 @@ pub async fn activate_app(name: String) -> Result<(), String> {
     let script = format!("tell application \"{}\" to activate", name.replace('"', ""));
     osa_raw(&script)
 }
+
+const WIN_AT_JS: &str = r#"
+ObjC.import('CoreGraphics');
+function run(argv) {
+  var x = parseFloat(argv[0]), y = parseFloat(argv[1]);
+  var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0)));
+  for (var i = 0; i < list.length; i++) {
+    var w = list[i], b = w.kCGWindowBounds;
+    if (w.kCGWindowLayer !== 0 || !b) continue;
+    if (/^byte$/i.test(w.kCGWindowOwnerName)) continue;
+    if (x >= b.X && x <= b.X + b.Width && y >= b.Y && y <= b.Y + b.Height) return w.kCGWindowOwnerName + "\t" + w.kCGWindowOwnerPID;
+  }
+  return "";
+}
+"#;
+
+#[derive(serde::Serialize)]
+pub struct WinOwner {
+    name: String,
+    pid: i64,
+}
+
+/// Which app owns the topmost normal window at a screen point (points, top-left origin). Ignores Byte.
+#[tauri::command]
+pub async fn app_at_point(x: f64, y: f64) -> Result<Option<WinOwner>, String> {
+    let out = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", WIN_AT_JS, &x.to_string(), &y.to_string()])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(txt.split_once('\t').map(|(n, p)| WinOwner { name: n.to_string(), pid: p.trim().parse().unwrap_or(0) }))
+}
+
+/// Bring a process to the front by PID (no name matching problems).
+#[tauri::command]
+pub async fn activate_pid(pid: i64) -> Result<(), String> {
+    osa_raw(&format!("tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"))
+}

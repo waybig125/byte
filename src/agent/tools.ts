@@ -239,12 +239,35 @@ export async function trackFrontmost(): Promise<string> {
  * Make sure keystrokes go to the right app: an explicit target app if given,
  * otherwise if Byte's own panel is frontmost, hand focus back to the user's last app.
  */
+let installedApps: string[] | null = null;
+/** Map a loose name ("brave", "vs code") to an installed app name ("Brave Browser", "Visual Studio Code"). */
+async function resolveApp(name: string): Promise<string> {
+  if (!installedApps) installedApps = await invoke<string[]>("list_apps").catch(() => []);
+  const n = name.trim().toLowerCase().replace(/\.app$/, "");
+  const list = installedApps ?? [];
+  return (
+    list.find((a) => a.toLowerCase() === n) ??
+    list.find((a) => a.toLowerCase().startsWith(n)) ??
+    list.find((a) => a.toLowerCase().includes(n)) ??
+    list.find((a) => n.includes(a.toLowerCase())) ??
+    name
+  );
+}
+
+/**
+ * Make sure input goes to the right app: an explicit target app if given (loosely matched),
+ * otherwise if Byte's own panel is frontmost, hand focus back to the user's last app.
+ */
 async function ensureFocus(app?: string): Promise<string> {
   if (app) {
-    await invoke("activate_app", { name: app }).catch(() => {});
-    await sleep(250);
-    lastExternalApp = app;
-    return app;
+    const real = await resolveApp(app);
+    const front = await trackFrontmost();
+    if (front.toLowerCase() !== real.toLowerCase()) {
+      await invoke("activate_app", { name: real }).catch(() => {});
+      await sleep(300);
+    }
+    lastExternalApp = real;
+    return real;
   }
   const front = await trackFrontmost();
   if (isByte(front) && lastExternalApp) {
@@ -253,6 +276,26 @@ async function ensureFocus(app?: string): Promise<string> {
     return lastExternalApp;
   }
   return front;
+}
+
+/**
+ * Before clicking at a point: find the app that owns the window under that point and bring it
+ * to the front if it isn't already — otherwise macOS uses the first click just to activate it.
+ */
+async function focusAt(p: { x: number; y: number }): Promise<string> {
+  try {
+    const owner = await invoke<{ name: string; pid: number } | null>("app_at_point", p);
+    if (!owner?.name) return "";
+    const front = await invoke<string>("frontmost_app").catch(() => "");
+    if (front !== owner.name) {
+      await invoke("activate_pid", { pid: owner.pid }).catch(() => invoke("activate_app", { name: owner.name }));
+      await sleep(300);
+    }
+    lastExternalApp = owner.name;
+    return owner.name;
+  } catch {
+    return "";
+  }
 }
 
 const KEYBOARD_TOOLS = new Set(["press_keys", "type_text", "navigate_current_tab"]);
@@ -290,6 +333,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
         if (!pt) return { ok: false, error: "Element not found on screen." };
         const p = toScreen(pt.x, pt.y);
         await ghostTo(p.x, p.y, undefined, `🖱 hovering ${String(args.description).slice(0, 22)}`);
+        focused = (await focusAt(p)) || focused;
         // a few small moves so the page registers real mouse movement (mouseenter/mousemove)
         for (const [dx, dy] of [[-12, 0], [-4, 3], [0, 0]]) {
           await invoke("mouse_move", { x: p.x + dx, y: p.y + dy });
@@ -309,6 +353,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
         const p = toScreen(pt.x, pt.y);
         const kind = args.double ? "double" : args.button === "right" ? "right" : "left";
         await ghostTo(p.x, p.y, kind, `🎯 ${String(args.description).slice(0, 26)}`);
+        focused = (await focusAt(p)) || focused;
         await invoke("mouse_move", p);
         await invoke("mouse_click", { button: args.button ?? "left", double: !!args.double });
         await sleep(350);
@@ -319,6 +364,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
         const p = toScreen(args.x, args.y);
         const kind = args.double ? "double" : args.button === "right" ? "right" : "left";
         await ghostTo(p.x, p.y, kind);
+        focused = (await focusAt(p)) || focused;
         await invoke("mouse_move", p);
         await invoke("mouse_click", { button: args.button ?? "left", double: !!args.double });
         break;
