@@ -15,7 +15,14 @@ Rules:
   - "open X in a new tab" -> open_url (a new tab). Afterwards, follow-ups like "search for Y" happen IN THAT SAME TAB.
   - To search or go somewhere in the current tab -> navigate_current_tab.
   - To search INSIDE a website (YouTube, Amazon, GitHub...), use the site's own search box: click it (or press "/" on YouTube), then type_text with submit=true. Example: on YouTube, "search Joe Rogan podcast" = click YouTube's search bar → type_text("Joe Rogan podcast", submit=true). Then click a result to open it.
-- Prefer keyboard shortcuts (cmd+space Spotlight, cmd+t new tab, cmd+w close tab, cmd+l address bar) when they are reliable; click when the target is on-page (search boxes, videos, buttons, links).
+- PICK THE MOST DIRECT TOOL — in this order:
+  1. Settings → open_settings_pane (e.g. "display settings" = open_settings_pane("displays")). Even if System Settings is already open, use this; do NOT type into Spotlight.
+  2. Apps → open_app with the exact name from the installed-apps list below.
+  3. Files/folders/documents → find_files("name") then open_file(path). Folders like Downloads/Desktop/Documents: open_file("~/Downloads") works too (use the full path /Users/... if ~ fails).
+  4. Mission Control / App Exposé / Show Desktop / app grid / switching desktops → system_gesture. To leave them: system_gesture("close_overview").
+  5. In-page actions → click_element / hover_element / type_text.
+- NEVER use Spotlight (cmd+space) unless every tool above failed. Never hold or repeat cmd+space — it can trigger Siri. If Siri or Spotlight opens by mistake, press_keys(["esc"]).
+- Keyboard shortcuts are fine for in-app actions: cmd+t new tab, cmd+w close tab, cmd+l address bar, cmd+f find, cmd+, app settings, cmd+q quit.
 - Every screen frame has a pink coordinate GRID drawn on it: solid lines every 100 labeled x100..x900 (horizontal position) and y100..y900 (vertical position), dotted lines every 50. Screen edges are 0 and 1000.
   The grid is not part of the real UI.
 - CLICKING: always use click_element with a precise description of WHAT to click (e.g. "the first video thumbnail in the search results", not "the search bar" when you want a video). It finds the element on a fresh high-res screenshot. Only use raw click(x,y) if click_element fails twice.
@@ -100,6 +107,11 @@ export class ByteAgent {
     this.ev.status("connecting");
     this.alive = true;
     // Live API lives on v1beta (SDK defaults to v1); explicit baseUrl avoids a "//ws" double slash.
+    let apps: string[] = [];
+    try {
+      apps = await invoke<string[]>("list_apps");
+    } catch {}
+    const context = `\n\nCONTEXT\n- macOS user, screen ${window.screen.width}x${window.screen.height} points.\n- Installed apps (use these exact names with open_app): ${apps.join(", ") || "unknown"}.\n- Common folders: ~/Desktop, ~/Documents, ~/Downloads, ~/Pictures, ~/Movies, ~/Music.`;
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: { apiVersion: "v1beta", baseUrl: "https://generativelanguage.googleapis.com" },
@@ -109,7 +121,7 @@ export class ByteAgent {
       config: {
         responseModalities: [Modality.AUDIO],
         ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
-        systemInstruction: SYSTEM,
+        systemInstruction: SYSTEM + context,
         tools: [{ functionDeclarations: functionDeclarations as any }],
         inputAudioTranscription: {},
         outputAudioTranscription: {},

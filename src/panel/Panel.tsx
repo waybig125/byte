@@ -295,7 +295,7 @@ export function Panel() {
               <input type="range" min={0.5} max={2} step={0.05} value={sens} onChange={(e) => setSens(Number(e.target.value))} className="flex-1 accent-[#f7a8ee]" />
             </div>
             <div className="flex flex-wrap gap-1">
-              {["😉 L wink click", "😜 R wink right-click", "😌 eyes shut 1.5s = exit", "🖐 swipe ←→ desktops", "🖐 ↑ mission ctrl", "🖐 ↓ app exposé", "🤏 apps", "✋ spread desktop", "☝️ point", "👌 pinch click"].map(
+              {["😉 L wink click", "😜 R wink right-click", "😌 eyes shut 1.5s = exit", "🖐 swipe ←→ desktops", "🖐 ↑ mission ctrl", "🖐 ↓ app exposé", "🖐 swipe again = close", "🤏 apps", "✋ spread desktop", "☝️ point", "👌 pinch click"].map(
                 (c) => (
                   <span key={c} className="px-1.5 py-0.5 rounded-md bg-ink border border-line font-mono text-[9.5px] text-mute">
                     {c}

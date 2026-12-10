@@ -7,6 +7,11 @@ fn osa_key(code: u8) -> Result<(), String> {
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into()) }
 }
 
+fn osa_raw(script: &str) -> Result<(), String> {
+    let out = Command::new("osascript").args(["-e", script]).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into()) }
+}
+
 const MC: &str = "/System/Applications/Mission Control.app/Contents/MacOS/Mission Control";
 
 #[tauri::command]
@@ -22,6 +27,7 @@ pub async fn system_gesture(kind: String) -> Result<(), String> {
         // App Exposé = Ctrl+Down (default macOS shortcut).
         "app_expose" => osa_key(125),
         "show_desktop" => Command::new(MC).arg("1").spawn().map(|_| ()).map_err(|e| e.to_string()),
+        "close_overview" => osa_raw("tell application \"System Events\" to key code 53"),
         "apps" => Command::new("open").args(["-a", "Apps"]).status().map(|_| ()).map_err(|e| e.to_string()),
         other => Err(format!("unknown gesture {other}")),
     }
@@ -37,5 +43,60 @@ pub async fn open_app(name: String) -> Result<(), String> {
 pub async fn open_url(url: String) -> Result<(), String> {
     let u = if url.contains("://") { url } else { format!("https://{url}") };
     let out = Command::new("open").arg(&u).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+/// Names of installed apps (for the agent's system prompt).
+#[tauri::command]
+pub async fn list_apps() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dirs = [
+        "/Applications".to_string(),
+        "/Applications/Utilities".to_string(),
+        "/System/Applications".to_string(),
+        "/System/Applications/Utilities".to_string(),
+        format!("{home}/Applications"),
+    ];
+    let mut names: Vec<String> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".app")).map(String::from))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Spotlight file search in the user's home folder (name match), newest results first-ish.
+#[tauri::command]
+pub async fn find_files(query: String) -> Result<Vec<String>, String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let out = Command::new("mdfind")
+        .args(["-onlyin", &home, "-name", &query])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let list: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.contains("/Library/") && !l.contains("/node_modules/") && !l.contains("/.") )
+        .take(15)
+        .map(String::from)
+        .collect();
+    Ok(list)
+}
+
+/// `open <target>` — files, folders, URLs, x-apple.systempreferences: links. reveal=true shows it in Finder.
+#[tauri::command]
+pub async fn open_path(target: String, reveal: Option<bool>) -> Result<(), String> {
+    let mut cmd = Command::new("open");
+    if reveal.unwrap_or(false) {
+        cmd.arg("-R");
+    }
+    let target = match target.strip_prefix("~") {
+        Some(rest) => format!("{}{}", std::env::var("HOME").unwrap_or_default(), rest),
+        None => target,
+    };
+    let out = cmd.arg(&target).output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }

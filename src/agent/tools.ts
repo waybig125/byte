@@ -115,12 +115,29 @@ export const functionDeclarations = [
   },
   {
     name: "system_gesture",
-    description: "Trigger a macOS system gesture.",
+    description:
+      "macOS system views: mission_control (all windows + desktops), app_expose (all windows of the current app), show_desktop, apps (app launcher grid), space_left/space_right (switch desktop), close_overview (exit Mission Control / App Exposé / Show Desktop).",
     parametersJsonSchema: {
       type: "object",
-      properties: { kind: { type: "string", enum: ["space_left", "space_right", "mission_control", "app_expose", "show_desktop", "apps"] } },
+      properties: { kind: { type: "string", enum: ["space_left", "space_right", "mission_control", "app_expose", "show_desktop", "apps", "close_overview"] } },
       required: ["kind"],
     },
+  },
+  {
+    name: "open_settings_pane",
+    description:
+      "Open a specific System Settings pane directly (never use Spotlight for this). pane: displays, wifi, bluetooth, network, sound, battery, keyboard, trackpad, mouse, privacy, accessibility, notifications, general, appearance, wallpaper, focus, control_center, users, software_update, storage, desktop_dock, lock_screen, screen_time, login_items.",
+    parametersJsonSchema: { type: "object", properties: { pane: { type: "string" } }, required: ["pane"] },
+  },
+  {
+    name: "find_files",
+    description: "Search the user's files/folders by name (Spotlight index, home folder). Returns up to 15 full paths. Use before open_file when you don't know the exact path.",
+    parametersJsonSchema: { type: "object", properties: { query: { type: "string", description: "part of the file or folder name" } }, required: ["query"] },
+  },
+  {
+    name: "open_file",
+    description: "Open a file or folder by full path with its default app (folders open in Finder). reveal=true shows it selected in Finder instead.",
+    parametersJsonSchema: { type: "object", properties: { path: { type: "string" }, reveal: { type: "boolean" } }, required: ["path"] },
   },
   {
     name: "set_hands_free",
@@ -169,12 +186,43 @@ async function ghostTo(x: number, y: number, click?: "left" | "right" | "double"
   }
 }
 
+const SETTINGS: Record<string, string> = {
+  displays: "com.apple.Displays-Settings.extension",
+  display: "com.apple.Displays-Settings.extension",
+  wifi: "com.apple.wifi-settings-extension",
+  bluetooth: "com.apple.BluetoothSettings",
+  network: "com.apple.Network-Settings.extension",
+  sound: "com.apple.Sound-Settings.extension",
+  battery: "com.apple.Battery-Settings.extension",
+  keyboard: "com.apple.Keyboard-Settings.extension",
+  trackpad: "com.apple.Trackpad-Settings.extension",
+  mouse: "com.apple.Mouse-Settings.extension",
+  privacy: "com.apple.settings.PrivacySecurity.extension",
+  accessibility: "com.apple.Accessibility-Settings.extension",
+  notifications: "com.apple.Notifications-Settings.extension",
+  general: "com.apple.systempreferences.GeneralSettings",
+  appearance: "com.apple.Appearance-Settings.extension",
+  wallpaper: "com.apple.Wallpaper-Settings.extension",
+  focus: "com.apple.Focus-Settings.extension",
+  control_center: "com.apple.ControlCenter-Settings.extension",
+  users: "com.apple.Users-Groups-Settings.extension",
+  software_update: "com.apple.Software-Update-Settings.extension",
+  storage: "com.apple.settings.Storage",
+  desktop_dock: "com.apple.Desktop-Settings.extension",
+  lock_screen: "com.apple.Lock-Screen-Settings.extension",
+  screen_time: "com.apple.Screen-Time-Settings.extension",
+  login_items: "com.apple.LoginItems-Settings.extension",
+};
+
 const LABELS: Record<string, (a: any) => string> = {
   type_text: (a) => `⌨ typing “${String(a.text ?? "").slice(0, 24)}”`,
   press_keys: (a) => `⌘ ${(a.keys ?? []).join(" + ")}`,
   open_app: (a) => `↗ opening ${a.name}`,
   open_url: (a) => `↗ ${String(a.url).replace(/^https?:\/\//, "").slice(0, 28)}`,
   navigate_current_tab: (a) => `⌕ ${String(a.query_or_url).slice(0, 28)}`,
+  open_settings_pane: (a) => `⚙ ${a.pane} settings`,
+  find_files: (a) => `🔎 finding “${String(a.query).slice(0, 22)}”`,
+  open_file: (a) => `📂 ${String(a.path).split("/").pop()?.slice(0, 26)}`,
   scroll: (a) => `↕ scrolling ${a.direction}`,
   system_gesture: (a) => `✦ ${String(a.kind).replace("_", " ")}`,
 };
@@ -267,6 +315,19 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
       case "system_gesture":
         send("gesture", { name: String(args.kind).replace("_", " ") });
         await invoke("system_gesture", { kind: args.kind });
+        break;
+      case "open_settings_pane": {
+        const id = SETTINGS[String(args.pane).toLowerCase().replace(/[\s-]+/g, "_")];
+        await invoke("open_path", { target: id ? `x-apple.systempreferences:${id}` : "x-apple.systempreferences:" });
+        if (!id) return { ok: true, note: "Unknown pane; opened System Settings home. Use click_element in its sidebar." };
+        break;
+      }
+      case "find_files": {
+        const files = await invoke<string[]>("find_files", { query: String(args.query ?? "") });
+        return { ok: true, results: files, note: files.length ? "Pick the best match and call open_file." : "Nothing found; try a shorter or different name." };
+      }
+      case "open_file":
+        await invoke("open_path", { target: String(args.path), reveal: !!args.reveal });
         break;
       case "set_hands_free":
         host.setHandsFree(!!args.enabled);
