@@ -96,6 +96,10 @@ export class ByteAgent {
   speaker = new Speaker();
   private frameTimer?: number;
   private alive = false;
+  /** health: when the user finished a request we're still waiting on (0 = not waiting) */
+  awaitingSince = 0;
+  lastServerAt = 0;
+  private retries = 0;
 
   constructor(private ev: AgentEvents) {}
 
@@ -131,15 +135,27 @@ export class ByteAgent {
         outputAudioTranscription: {},
       },
       callbacks: {
-        onopen: () => this.ev.status("listening"),
+        onopen: () => {
+          this.ev.status("listening");
+          this.lastServerAt = performance.now();
+        },
         onmessage: (m) => this.onMessage(m),
         onerror: (e) => {
           console.error("live error", e);
           this.ev.log(`⚠ ${(e as any)?.message ?? "connection error"}`);
         },
         onclose: (e) => {
-          if (this.alive) this.ev.log(`connection closed ${e?.reason ?? ""}`);
+          const unexpected = this.alive;
           this.stop();
+          if (!unexpected) return;
+          // auto-reconnect on unexpected drops (weak wifi, server timeouts)
+          if (this.retries < 3) {
+            this.retries++;
+            this.ev.log(`⚠ connection dropped${e?.reason ? ` (${e.reason.slice(0, 60)})` : ""} — reconnecting (${this.retries}/3)…`);
+            setTimeout(() => this.start().catch((err) => this.ev.log(`⚠ reconnect failed: ${String(err?.message ?? err).slice(0, 80)}`)), 1200);
+          } else {
+            this.ev.log("⚠ connection keeps dropping — check your internet, then tap the orb");
+          }
         },
       },
     });
@@ -148,6 +164,8 @@ export class ByteAgent {
     });
     this.pushFrame();
     this.frameTimer = window.setInterval(() => this.pushFrame(), 1500);
+    // a session that stays up for 20s counts as healthy again
+    setTimeout(() => this.alive && (this.retries = 0), 20000);
   }
 
   stop() {
@@ -160,6 +178,7 @@ export class ByteAgent {
       this.session?.close();
     } catch {}
     this.session = undefined;
+    this.awaitingSince = 0;
     this.ev.status("off");
   }
 
@@ -180,7 +199,9 @@ export class ByteAgent {
   }
 
   private async onMessage(m: LiveServerMessage) {
+    this.lastServerAt = performance.now();
     const sc = m.serverContent;
+    if (sc?.modelTurn || sc?.outputTranscription || m.toolCall) this.awaitingSince = 0;
     if (sc) {
       if (sc.interrupted) {
         this.speaker.interrupt();
@@ -196,6 +217,7 @@ export class ByteAgent {
       }
       if (sc.inputTranscription?.text) {
         this.ev.transcript("user", sc.inputTranscription.text);
+        if (!this.awaitingSince) this.awaitingSince = performance.now();
         this.ev.status("thinking");
       }
       if (sc.outputTranscription?.text) this.ev.transcript("byte", sc.outputTranscription.text);

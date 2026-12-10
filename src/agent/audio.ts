@@ -19,6 +19,8 @@ export class Mic {
   private stream?: MediaStream;
   private node?: AudioWorkletNode;
   level = 0;
+  /** performance.now() of the last audio chunk captured — if this goes stale, the mic is dead */
+  lastChunkAt = 0;
 
   async start(onChunk: (b64: string) => void) {
     this.stream = await navigator.mediaDevices.getUserMedia({
@@ -33,6 +35,7 @@ export class Mic {
       let s = 0;
       for (let i = 0; i < pcm.length; i += 8) s += Math.abs(pcm[i]);
       this.level = Math.min(1, (s / (pcm.length / 8) / 32768) * 6);
+      this.lastChunkAt = performance.now();
       onChunk(b64FromBuffer(e.data));
     };
     src.connect(this.node);

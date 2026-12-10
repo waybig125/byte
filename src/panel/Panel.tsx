@@ -39,6 +39,8 @@ export function Panel() {
   const [mouth, setMouth] = useState({ level: 0, round: 0.5 });
   const [micLevel, setMicLevel] = useState(0);
   const [err, setErr] = useState<string | null>(null);
+  const net = useNetwork();
+  const [health, setHealth] = useState({ micDead: false, slow: false, waitS: 0 });
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -155,6 +157,18 @@ export function Panel() {
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  // health checks: dead mic + slow responses
+  useEffect(() => {
+    const t = setInterval(() => {
+      const a = agentRef.current!;
+      const now = performance.now();
+      const micDead = a.active && a.mic.lastChunkAt > 0 && now - a.mic.lastChunkAt > 2500;
+      const waitMs = a.awaitingSince ? now - a.awaitingSince : 0;
+      setHealth({ micDead, slow: waitMs > 8000, waitS: Math.round(waitMs / 1000) });
+    }, 700);
+    return () => clearInterval(t);
+  }, []);
+
   // derived mascot mood → overlay
   const mood: Mood =
     emote ??
@@ -230,6 +244,7 @@ export function Panel() {
         <div className="font-mono text-[10.5px] text-mute mt-3">
           {awake ? "tap to sleep" : "tap to wake"} · <kbd className="text-pink">⌥ Space</kbd>
         </div>
+        <HealthBar net={net} micLevel={micLevel} awake={awake} health={health} />
         {err && <div className="mt-2 mx-5 px-3 py-1.5 rounded-lg bg-[#ff7a9a22] border border-[#ff7a9a55] text-[#ffb3c4] font-mono text-[10.5px] break-all">{err}</div>}
       </div>
 
@@ -341,5 +356,91 @@ function MicIcon({ on }: { on: boolean }) {
       <path d="M5 10v1a7 7 0 0 0 14 0v-1" />
       <path d="M12 18v4" />
     </svg>
+  );
+}
+
+type Net = { state: "good" | "ok" | "weak" | "offline" | "checking"; ms: number };
+
+/** Pings Google's API every 4s (and listens for online/offline) to grade the connection. */
+function useNetwork(): Net {
+  const [net, setNet] = useState<Net>({ state: "checking", ms: 0 });
+  useEffect(() => {
+    let alive = true;
+    const samples: number[] = [];
+    const ping = async () => {
+      if (!navigator.onLine) return alive && setNet({ state: "offline", ms: 0 });
+      const t0 = performance.now();
+      try {
+        const ctl = new AbortController();
+        const to = setTimeout(() => ctl.abort(), 4000);
+        await fetch("https://generativelanguage.googleapis.com/", { method: "HEAD", mode: "no-cors", cache: "no-store", signal: ctl.signal });
+        clearTimeout(to);
+        samples.push(performance.now() - t0);
+        if (samples.length > 3) samples.shift();
+        const ms = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+        if (alive) setNet({ state: ms < 350 ? "good" : ms < 900 ? "ok" : "weak", ms });
+      } catch {
+        if (alive) setNet({ state: "offline", ms: 0 });
+      }
+    };
+    ping();
+    const t = setInterval(ping, 4000);
+    const on = () => ping();
+    window.addEventListener("online", on);
+    window.addEventListener("offline", on);
+    return () => {
+      alive = false;
+      clearInterval(t);
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", on);
+    };
+  }, []);
+  return net;
+}
+
+function HealthBar({ net, micLevel, awake, health }: { net: Net; micLevel: number; awake: boolean; health: { micDead: boolean; slow: boolean; waitS: number } }) {
+  const netColor = { good: "#39ff88", ok: "#ffd166", weak: "#ff9f43", offline: "#ff5c7a", checking: "#8a8aa3" }[net.state];
+  const bars = net.state === "good" ? 3 : net.state === "ok" ? 2 : net.state === "weak" ? 1 : 0;
+  const warn =
+    net.state === "offline"
+      ? "No internet — Byte can't hear you right now"
+      : health.micDead
+        ? "Mic stopped sending audio — tap the orb twice to restart it"
+        : health.slow
+          ? `Gemini is slow to reply (${health.waitS}s)${net.state === "weak" ? " — your internet is weak" : ""}`
+          : net.state === "weak" && awake
+            ? "Weak internet — replies may lag"
+            : null;
+  return (
+    <div className="mt-3 flex flex-col items-center gap-1.5">
+      <div className="flex items-center gap-3 font-mono text-[10px] text-mute">
+        <span className="flex items-center gap-1.5" title="connection to Gemini">
+          <span className="flex items-end gap-[2px] h-3">
+            {[1, 2, 3].map((i) => (
+              <span key={i} className="w-[3px] rounded-sm" style={{ height: 3 + i * 3, background: i <= bars ? netColor : "#2a2a3a" }} />
+            ))}
+          </span>
+          <span style={{ color: netColor }}>{net.state === "checking" ? "…" : net.state}</span>
+          {net.ms > 0 && <span>{net.ms}ms</span>}
+        </span>
+        <span className="w-px h-3 bg-line" />
+        <span className="flex items-center gap-1.5" title="microphone input">
+          mic
+          <span className="flex items-center gap-[2px] h-3">
+            {[0.08, 0.2, 0.35, 0.55, 0.75].map((th, i) => (
+              <span
+                key={i}
+                className="w-[3px] rounded-sm"
+                style={{ height: 4 + i * 2, background: awake && !health.micDead && micLevel > th ? "#f7a8ee" : "#2a2a3a" }}
+              />
+            ))}
+          </span>
+          <span style={{ color: !awake ? "#8a8aa3" : health.micDead ? "#ff5c7a" : "#f7a8ee" }}>{!awake ? "off" : health.micDead ? "dead" : "live"}</span>
+        </span>
+      </div>
+      {warn && (
+        <div className="mx-5 px-2.5 py-1 rounded-md bg-[#ff9f4318] border border-[#ff9f4355] text-[#ffc58a] font-mono text-[10px] text-center">{warn}</div>
+      )}
+    </div>
   );
 }
