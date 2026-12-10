@@ -54,7 +54,7 @@ export class Mic {
       this.level = this.gateOpen ? Math.min(1, rms * 9) : 0;
       if (!this.gateEnabled) {
         this.delay = [];
-        onChunk(b64FromBuffer(pcm.buffer));
+        onChunk(b64FromBuffer(pcm.buffer as ArrayBuffer));
         return;
       }
       // delay line: emit the chunk from 200ms ago, kept if speech is anywhere in the window (pre-roll)
@@ -64,7 +64,7 @@ export class Mic {
       const keep = out.open || this.delay.some((c) => c.open);
       // gate closed -> send digital silence (keeps the stream + Gemini's end-of-speech detection working)
       if (!keep) out.pcm.fill(0);
-      onChunk(b64FromBuffer(out.pcm.buffer));
+      onChunk(b64FromBuffer(out.pcm.buffer as ArrayBuffer));
     };
     src.connect(this.node);
     // keep the graph pulling without making noise
