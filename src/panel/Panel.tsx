@@ -144,7 +144,7 @@ export function Panel() {
   wakeRef.current ??= new WakeWord(() => {
     push("sys", "heard “hey Mewbit” ✨");
     toggleAgentRef.current();
-  }, setWakeChecking);
+  }, setWakeChecking, (m) => push("sys", m));
   useEffect(() => {
     try { localStorage.setItem("wake", wakeOn ? "1" : "0"); } catch {}
     const w = wakeRef.current!;

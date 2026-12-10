@@ -20,26 +20,29 @@ function wav(pcm: Int16Array, rate = 16000): string {
   return btoa(s);
 }
 
-async function heardWake(b64wav: string): Promise<boolean> {
+/** Loose match so accents / mis-transcriptions still count ("hey mew bit", "hey moo bit", "hi meowbit", "a new bit"…). */
+export function isWake(text: string): boolean {
+  const t = text.toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ");
+  if (/m(e|i)?(e|o|u|w)+\s?(w\s?)?b(i|e|u)(t|d)/.test(t.replace(/ /g, ""))) return true; // mewbit, meowbit, moobit, mubit
+  return /\b(hey|hay|hi|ok|okay|a)\b.{0,6}\b(mew|meow|mu|moo|new|mio|mewl)\b.{0,3}\b(bit|bid|bits|bet|but|bed)\b/.test(t);
+}
+
+/** Transcribe a short clip with a cheap Gemini model. Thinking is disabled so tokens aren't eaten by reasoning. */
+async function transcribe(b64wav: string): Promise<string> {
   const key = import.meta.env.VITE_GEMINI_API_KEY as string;
   const model = (import.meta.env.VITE_GEMINI_VISION_MODEL as string) || "gemini-3.5-flash-lite";
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{
-        parts: [
-          { inlineData: { mimeType: "audio/wav", data: b64wav } },
-          { text: 'Wake-word check. Does the speaker say "hey Mewbit" (also accept close variants like "hey mew bit", "hi mewbit", "hey moobit", "hey meow bit", "okay mewbit")? Reply with only YES or NO.' },
-        ],
-      }],
-      generationConfig: { temperature: 0, maxOutputTokens: 3 },
-    }),
-  });
-  if (!r.ok) return false;
+  const thinking = /2\.5/.test(model) ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" };
+  const body = (gc: object) =>
+    JSON.stringify({
+      contents: [{ parts: [{ inlineData: { mimeType: "audio/wav", data: b64wav } }, { text: 'Transcribe this short English clip exactly. The speaker may be saying the name "Mewbit". Output only the words, or "-" if there is no speech.' }] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 40, ...gc },
+    });
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+  let r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body({ thinkingConfig: thinking }) });
+  if (r.status === 400) r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body({}) }); // model rejects thinkingConfig
+  if (!r.ok) throw new Error(`wake check ${r.status}: ${(await r.text()).slice(0, 80)}`);
   const j = await r.json();
-  const t: string = j?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  return /yes/i.test(t);
+  return (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("").trim();
 }
 
 export class WakeWord {
@@ -55,7 +58,7 @@ export class WakeWord {
   /** 0..1 for UI */
   level = 0;
 
-  constructor(private onWake: () => void, private onHeard?: (checking: boolean) => void) {}
+  constructor(private onWake: () => void, private onHeard?: (checking: boolean) => void, private onDebug?: (msg: string) => void) {}
 
   async start() {
     if (this.running) return;
@@ -74,7 +77,7 @@ export class WakeWord {
       for (let i = 0; i < pcm.length; i += 4) s += (pcm[i] / 32768) ** 2;
       const rms = Math.sqrt(s / (pcm.length / 4));
       this.level = Math.min(1, rms * 9);
-      const loud = rms > Math.max(0.01, this.floor * 2.2);
+      const loud = rms > Math.max(0.006, this.floor * 1.8);
       if (!this.speaking) {
         this.floor = this.floor * 0.97 + rms * 0.03;
         preroll = [...preroll.slice(-2), pcm];
@@ -88,11 +91,11 @@ export class WakeWord {
       this.chunks.push(pcm);
       this.silentMs = loud ? 0 : this.silentMs + 100;
       const dur = this.chunks.length * 100;
-      if (this.silentMs >= 400 || dur > 2800) {
+      if (this.silentMs >= 500 || dur > 3500) {
         this.speaking = false;
         const utt = this.chunks;
         this.chunks = [];
-        if (dur >= 350 && dur <= 2900 && !this.busy) this.check(utt);
+        if (dur >= 300 && dur <= 3600 && !this.busy) this.check(utt);
       }
     };
     src.connect(this.node);
@@ -108,9 +111,12 @@ export class WakeWord {
       const all = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
       let o = 0;
       for (const p of parts) (all.set(p, o), (o += p.length));
-      if (this.running && (await heardWake(wav(all))) && this.running) this.onWake();
-    } catch {
-      /* offline etc. — ignore */
+      const text = await transcribe(wav(all));
+      const hit = isWake(text);
+      if (text && text !== "-") this.onDebug?.(`👂 “${text.slice(0, 60)}”${hit ? " ✓" : ""}`);
+      if (hit && this.running) this.onWake();
+    } catch (e) {
+      this.onDebug?.(`⚠ ${String((e as Error)?.message ?? e)}`);
     } finally {
       this.busy = false;
       this.onHeard?.(false);
