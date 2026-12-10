@@ -142,16 +142,43 @@ export class MewbitAgent {
       apiKey,
       httpOptions: { apiVersion: "v1beta", baseUrl: "https://generativelanguage.googleapis.com" },
     });
-    this.session = await ai.live.connect({
+    this.ai = ai;
+    this.config = SYSTEM + context;
+    this.model = model;
+    this.voice = voice;
+    this.resumeHandle = undefined;
+    await this.connect();
+    await this.mic.start((b64) => {
+      if (this.alive) this.session?.sendRealtimeInput({ audio: { data: b64, mimeType: "audio/pcm;rate=16000" } });
+    });
+    this.lastThumb = undefined;
+    this.pushFrame(true);
+    this.frameTimer = window.setInterval(() => this.pushFrame(false), 500);
+  }
+
+
+  private ai?: GoogleGenAI;
+  private config = "";
+  private model = "";
+  private voice?: string;
+  /** Live session resumption: lets us reopen the same conversation after Google's ~10 min connection cap. */
+  private resumeHandle?: string;
+  private reconnecting = false;
+
+  private async connect() {
+    const model = this.model, voice = this.voice;
+    const sess = await this.ai!.live.connect({
       model,
       config: {
         responseModalities: [Modality.AUDIO],
         ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
-        systemInstruction: SYSTEM + context,
+        systemInstruction: this.config,
         tools: [{ functionDeclarations: functionDeclarations as any }],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
-        // Live defaults to HIGH start sensitivity (any noise = speech). LOW needs clear speech.
+        // unlimited session length: old turns + frames get summarized/dropped instead of hitting the token cap
+        contextWindowCompression: { slidingWindow: {} },
+        sessionResumption: this.resumeHandle ? { handle: this.resumeHandle } : {},
         realtimeInputConfig: {
           automaticActivityDetection: {
             startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
@@ -166,34 +193,47 @@ export class MewbitAgent {
           this.ev.status("listening");
           this.lastServerAt = performance.now();
         },
-        onmessage: (m) => this.onMessage(m),
+        onmessage: (m) => {
+          if (sess !== this.session && this.session) return; // stale socket
+          this.onMessage(m);
+        },
         onerror: (e) => {
           console.error("live error", e);
-          this.ev.log(`⚠ ${(e as any)?.message ?? "connection error"}`);
         },
         onclose: (e) => {
-          const unexpected = this.alive;
-          this.stop();
-          if (!unexpected) return;
-          // auto-reconnect on unexpected drops (weak wifi, server timeouts)
-          if (this.retries < 3) {
-            this.retries++;
-            this.ev.log(`⚠ connection dropped${e?.reason ? ` (${e.reason.slice(0, 60)})` : ""} — reconnecting (${this.retries}/3)…`);
-            setTimeout(() => this.start().catch((err) => this.ev.log(`⚠ reconnect failed: ${String(err?.message ?? err).slice(0, 80)}`)), 1200);
-          } else {
-            this.ev.log("⚠ connection keeps dropping — check your internet, then tap the orb");
-          }
+          if (sess !== this.session || !this.alive) return; // we replaced/closed it on purpose
+          this.reconnect(e?.reason);
         },
       },
     });
-    await this.mic.start((b64) => {
-      if (this.alive) this.session?.sendRealtimeInput({ audio: { data: b64, mimeType: "audio/pcm;rate=16000" } });
-    });
-    this.lastThumb = undefined;
-    this.pushFrame(true);
-    this.frameTimer = window.setInterval(() => this.pushFrame(false), 500);
-    // a session that stays up for 20s counts as healthy again
-    setTimeout(() => this.alive && (this.retries = 0), 20000);
+    this.session = sess;
+  }
+
+  /** Seamlessly swap the socket, keeping mic, mascot and conversation (via resume handle). */
+  private async reconnect(reason?: string) {
+    if (this.reconnecting || !this.alive) return;
+    this.reconnecting = true;
+    const old = this.session;
+    this.session = undefined;
+    try { old?.close(); } catch {}
+    let delay = 500;
+    while (this.alive) {
+      try {
+        await this.connect();
+        this.retries = 0;
+        this.pushFrame(true);
+        break;
+      } catch (err) {
+        this.retries++;
+        if (this.retries === 1 || this.retries % 5 === 0)
+          this.ev.log(`⚠ reconnecting${reason ? ` (${reason.slice(0, 50)})` : ""}… ${String((err as any)?.message ?? err).slice(0, 60)}`);
+        // a stale handle can be rejected — fall back to a fresh session
+        if (this.retries >= 2) this.resumeHandle = undefined;
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(delay * 2, 15000);
+      }
+    }
+    this.reconnecting = false;
   }
 
   stop() {
@@ -265,6 +305,12 @@ export class MewbitAgent {
 
   private async onMessage(m: LiveServerMessage) {
     this.lastServerAt = performance.now();
+    if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) this.resumeHandle = m.sessionResumptionUpdate.newHandle;
+    if (m.goAway) {
+      // server is about to cut the connection (time limit) — hop to a new one before it does
+      this.reconnect("refresh");
+      return;
+    }
     const sc = m.serverContent;
     if (sc?.modelTurn || sc?.outputTranscription || m.toolCall) this.awaitingSince = 0;
     if (sc) {

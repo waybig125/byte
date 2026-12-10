@@ -205,6 +205,9 @@ function MascotImpl({ mood, lookX, lookY, mouth, mouthRound, swing = 0, energy =
         @keyframes wag-${uid} { 0%,100% { transform: rotate(-14deg) } 50% { transform: rotate(16deg) } }
         @keyframes type-${uid} { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-4px) } }
         @keyframes wave-${uid} { 0%,100% { transform: rotate(0) } 50% { transform: rotate(-28deg) } }
+        @keyframes breathe-${uid} { 0%,100% { transform: scale(1,1) } 50% { transform: scale(1.015,0.985) } }
+        @keyframes rise-${uid} { 0% { transform: translate(0,0) scale(.6); opacity: 0 } 15% { opacity: 1 } 100% { transform: translate(var(--dx),-46px) scale(1.1); opacity: 0 } }
+        @keyframes twinkle-${uid} { 0%,100% { transform: scale(.3) rotate(0); opacity: 0 } 50% { transform: scale(1) rotate(45deg); opacity: 1 } }
         @keyframes glint-${uid} { 0%, 80% { transform: translateX(-80px) } 100% { transform: translateX(120px) } }
       `}</style>
       <defs>
@@ -245,6 +248,7 @@ function MascotImpl({ mood, lookX, lookY, mouth, mouthRound, swing = 0, energy =
       {/* floor shadow */}
       <ellipse cx={100} cy={246} rx={58} ry={6} fill="#000" opacity={0.25} filter={`url(#${id("soft")})`} />
 
+      <g style={{ transformOrigin: "100px 246px", animation: `breathe-${uid} 3.4s ease-in-out infinite` }}>
       {/* USB-cable tail */}
       <g style={{ transformOrigin: "150px 220px", animation: `wag-${uid} ${wagDur}s ease-in-out infinite` }}>
         <path d="M150,220 C182,222 186,192 174,176 C166,165 176,152 186,150" fill="none" stroke="#3e2a7e" strokeWidth={7} strokeLinecap="round" />
@@ -255,6 +259,10 @@ function MascotImpl({ mood, lookX, lookY, mouth, mouthRound, swing = 0, energy =
       {/* body (hoodie) */}
       <path d="M42,246 Q36,182 100,176 Q164,182 158,246 Z" fill={`url(#${id("hood")})`} />
       <path d="M70,182 Q100,198 130,182" fill="none" stroke="#2a1c5a" strokeWidth={3} strokeLinecap="round" opacity={0.6} />
+      <g transform="translate(130,208) rotate(-8)">
+        <rect x={-11} y={-7} width={22} height={14} rx={4} fill="#2a1c5a" stroke={hacking ? GREEN : "#9d86ee"} strokeWidth={1.2} strokeDasharray="2 1.5" />
+        <text x={0} y={3.5} textAnchor="middle" fontFamily="JetBrains Mono, monospace" fontWeight={700} fontSize={8.5} fill={hacking ? GREEN : MINT}>{"</>"}</text>
+      </g>
       {/* drawstrings */}
       {[88, 112].map((x, i) => (
         <g key={x} style={{ transformOrigin: `${x}px 186px`, transform: `rotate(${swing * (i ? 1.1 : 0.9)}deg)` }}>
@@ -263,7 +271,7 @@ function MascotImpl({ mood, lookX, lookY, mouth, mouthRound, swing = 0, energy =
         </g>
       ))}
 
-      <g style={{ transformOrigin: "100px 160px", transform: `rotate(${lookX * 7}deg)`, transition: "transform .25s ease-out" }}>
+      <g style={{ transformOrigin: "100px 160px", transform: `translateY(${-mouth * 3}px) rotate(${lookX * 7}deg)`, transition: "transform .12s ease-out" }}>
       {/* hood with felt ears */}
       {(["l", "r"] as const).map((s) => {
         const flip = s === "r" ? -1 : 1;
@@ -278,8 +286,10 @@ function MascotImpl({ mood, lookX, lookY, mouth, mouthRound, swing = 0, energy =
         );
       })}
       <ellipse cx={100} cy={110} rx={80} ry={72} fill={`url(#${id("hood")})`} />
+      <path d="M48,84 Q62,48 100,42" fill="none" stroke="#fff" strokeWidth={5} strokeLinecap="round" opacity={0.16} />
       {/* hood rim */}
       <rect x={44} y={62} width={112} height={94} rx={40} fill={`url(#${id("hoodDark")})`} />
+      <rect x={52} y={70} width={96} height={78} rx={30} fill="none" stroke={face} strokeWidth={1.2} opacity={hacking ? 0.7 : 0.18} style={{ transition: "opacity .3s" }} />
 
       {/* face screen */}
       <rect x={52} y={70} width={96} height={78} rx={30} fill={`url(#${id("screen")})`} />
@@ -367,6 +377,24 @@ function MascotImpl({ mood, lookX, lookY, mouth, mouthRound, swing = 0, energy =
           <ellipse cx={100 + d * 30} cy={198} rx={5} ry={3.5} fill="#ffb8ec" />
         </g>
       ))}
+      </g>
+
+      {/* mood particles */}
+      {mood === "love" &&
+        [0, 1, 2].map((i) => (
+          <path key={i} d={heart} fill={PINK} transform={`translate(${70 + i * 30},40)`}
+            style={{ ["--dx" as any]: `${(i - 1) * 10}px`, animation: `rise-${uid} 1.8s ease-out infinite`, animationDelay: `${i * 0.55}s`, transformBox: "fill-box", opacity: 0 }} />
+        ))}
+      {(mood === "happy" || mood === "dance" || excited) &&
+        [[30, 60], [172, 70], [40, 150], [165, 135]].map(([x, y], i) => (
+          <path key={i} d="M0,-6 L1.5,-1.5 L6,0 L1.5,1.5 L0,6 L-1.5,1.5 L-6,0 L-1.5,-1.5 Z" fill={i % 2 ? MINT : "#fff3a8"} transform={`translate(${x},${y})`}
+            style={{ animation: `twinkle-${uid} 1.2s ease-in-out infinite`, animationDelay: `${i * 0.3}s`, transformBox: "fill-box", transformOrigin: "center" }} />
+        ))}
+      {mood === "sleepy" &&
+        [0, 1].map((i) => (
+          <text key={i} x={150 + i * 8} y={50} fill={MINT} fontFamily="Space Grotesk, sans-serif" fontWeight={700} fontSize={14 + i * 4}
+            style={{ ["--dx" as any]: "12px", animation: `rise-${uid} 2.4s ease-out infinite`, animationDelay: `${i * 1.2}s`, opacity: 0 }}>z</text>
+        ))}
     </svg>
   );
 }

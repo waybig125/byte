@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "motion/react";
 import { Mascot } from "../mascot/Mascot";
 import { MewbitAgent, type AgentStatus } from "../agent/gemini";
@@ -29,7 +30,7 @@ function dragWindow(e: React.MouseEvent) {
 export function Panel() {
   const [status, setStatus] = useState<AgentStatus>("off");
   const [lines, setLines] = useState<Line[]>([
-    { who: "sys", text: "say “hey Mewbit”, press ⌥Space, or tap the orb" },
+    { who: "sys", text: "say “hey Mewbit”, press ⌥Space, or tap the orb · ⌥M hides this panel" },
   ]);
   const [busy, setBusy] = useState(false);
   const [emote, setEmote] = useState<Mood | null>(null);
@@ -178,10 +179,10 @@ export function Panel() {
         setMouth(v);
       }
       setMicLevel(a.active ? a.mic.level : (wakeRef.current?.level ?? 0));
-      raf = requestAnimationFrame(loop);
     };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    // setInterval (not rAF) so lip-sync keeps running while the panel window is hidden
+    raf = window.setInterval(loop, 33);
+    return () => clearInterval(raf);
   }, []);
 
   // health checks: dead mic + slow responses
@@ -245,6 +246,13 @@ export function Panel() {
           <div className="font-mono text-[10.5px] text-mute mt-1">tiny hacker cat · runs your mac</div>
         </div>
         <StatusPill status={status} busy={busy} />
+        <button
+          onClick={() => ("__TAURI_INTERNALS__" in window ? invoke("hide_panel") : null)}
+          title="Hide panel (⌥M to bring it back) — Mewbit keeps running"
+          className="w-7 h-7 rounded-lg border border-line text-mute hover:text-white hover:border-pink/50 flex items-center justify-center cursor-pointer"
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M2 6h8" /></svg>
+        </button>
       </div>
 
       {/* orb */}

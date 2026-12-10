@@ -29,7 +29,8 @@
         "shadow": false,
         "focus": false,
         "visibleOnAllWorkspaces": true,
-        "contentProtected": true
+        "contentProtected": true,
+        "backgroundThrottling": "disabled"
       },
       {
         "label": "panel",
@@ -43,7 +44,9 @@
         "hiddenTitle": true,
         "alwaysOnTop": true,
         "visibleOnAllWorkspaces": true,
-        "contentProtected": true
+        "contentProtected": true,
+        "backgroundThrottling": "disabled",
+        "visible": false
       }
     ],
     "security": {

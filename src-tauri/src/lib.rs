@@ -12,6 +12,24 @@ struct CursorPos {
     y: i32,
 }
 
+fn toggle_panel(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("panel") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+        } else {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+#[tauri::command]
+fn hide_panel(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("panel") {
+        let _ = w.hide();
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(
@@ -22,6 +40,8 @@ pub fn run() {
                             let _ = app.emit("toggle-agent", ());
                         } else if shortcut.matches(Modifiers::ALT | Modifiers::SHIFT, Code::Space) {
                             let _ = app.emit("toggle-handsfree", ());
+                        } else if shortcut.matches(Modifiers::ALT, Code::KeyM) {
+                            toggle_panel(app);
                         }
                     }
                 })
@@ -31,6 +51,18 @@ pub fn run() {
             let gs = app.global_shortcut();
             let _ = gs.register(Shortcut::new(Some(Modifiers::ALT), Code::Space));
             let _ = gs.register(Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space));
+            let _ = gs.register(Shortcut::new(Some(Modifiers::ALT), Code::KeyM));
+
+            // Panel starts hidden (only the cat is visible). Closing it just hides it — the agent keeps running.
+            if let Some(panel) = app.get_webview_window("panel") {
+                let p = panel.clone();
+                panel.on_window_event(move |e| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                        api.prevent_close();
+                        let _ = p.hide();
+                    }
+                });
+            }
 
             // Hide our own windows from screen captures so the agent never sees Mewbit itself.
             for label in ["overlay", "panel"] {
@@ -85,6 +117,7 @@ pub fn run() {
             system::activate_app,
             system::app_at_point,
             system::activate_pid,
+            hide_panel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mewbit");
