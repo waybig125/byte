@@ -40,6 +40,7 @@ export function Panel() {
   const [micLevel, setMicLevel] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const net = useNetwork();
+  const [noiseFilter, setNoiseFilter] = useState(true);
   const [health, setHealth] = useState({ micDead: false, slow: false, waitS: 0 });
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -245,6 +246,17 @@ export function Panel() {
           {awake ? "tap to sleep" : "tap to wake"} · <kbd className="text-pink">⌥ Space</kbd>
         </div>
         <HealthBar net={net} micLevel={micLevel} awake={awake} health={health} />
+        <button
+          onClick={() => {
+            const m = agentRef.current!.mic;
+            m.gateEnabled = !m.gateEnabled;
+            setNoiseFilter(m.gateEnabled);
+          }}
+          className="mt-1.5 px-2 py-0.5 rounded-md border border-line font-mono text-[10px] text-mute hover:text-white cursor-pointer"
+          title="Noise filter: blocks background noise. Turn off if Byte misses your words."
+        >
+          noise filter: <span style={{ color: noiseFilter ? "#39ff88" : "#8a8aa3" }}>{noiseFilter ? "on" : "off"}</span>
+        </button>
         {err && <div className="mt-2 mx-5 px-3 py-1.5 rounded-lg bg-[#ff7a9a22] border border-[#ff7a9a55] text-[#ffb3c4] font-mono text-[10.5px] break-all">{err}</div>}
       </div>
 

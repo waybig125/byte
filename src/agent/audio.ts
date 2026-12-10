@@ -23,9 +23,13 @@ export class Mic {
   lastChunkAt = 0;
   /** Noise gate: learned background level + how far above it speech must be. */
   noiseFloor = 0.004;
-  gateRatio = 3.2;
+  gateRatio = 1.8;
   gateOpen = false;
+  /** user toggle — false sends raw audio (Gemini's own VAD still applies) */
+  gateEnabled = true;
   private gateUntil = 0;
+  /** 200ms pre-roll so the start of the first word isn't clipped when the gate opens */
+  private delay: { pcm: Int16Array; open: boolean }[] = [];
 
   async start(onChunk: (b64: string) => void) {
     this.stream = await navigator.mediaDevices.getUserMedia({
@@ -45,12 +49,22 @@ export class Mic {
       // adaptive noise floor: falls quickly to quiet levels, rises slowly (so speech doesn't raise it)
       this.noiseFloor = rms < this.noiseFloor ? this.noiseFloor * 0.8 + rms * 0.2 : this.noiseFloor * 0.995 + rms * 0.005;
       this.noiseFloor = Math.max(0.002, Math.min(0.05, this.noiseFloor));
-      if (rms > Math.max(0.012, this.noiseFloor * this.gateRatio)) this.gateUntil = now + 450; // hangover keeps word endings
-      this.gateOpen = now < this.gateUntil;
+      if (rms > Math.max(0.006, this.noiseFloor * this.gateRatio)) this.gateUntil = now + 900; // long hangover keeps soft word endings
+      this.gateOpen = !this.gateEnabled || now < this.gateUntil;
       this.level = this.gateOpen ? Math.min(1, rms * 9) : 0;
+      if (!this.gateEnabled) {
+        this.delay = [];
+        onChunk(b64FromBuffer(pcm.buffer));
+        return;
+      }
+      // delay line: emit the chunk from 200ms ago, kept if speech is anywhere in the window (pre-roll)
+      this.delay.push({ pcm, open: this.gateOpen });
+      if (this.delay.length < 3) return;
+      const out = this.delay.shift()!;
+      const keep = out.open || this.delay.some((c) => c.open);
       // gate closed -> send digital silence (keeps the stream + Gemini's end-of-speech detection working)
-      if (!this.gateOpen) pcm.fill(0);
-      onChunk(b64FromBuffer(pcm.buffer));
+      if (!keep) out.pcm.fill(0);
+      onChunk(b64FromBuffer(out.pcm.buffer));
     };
     src.connect(this.node);
     // keep the graph pulling without making noise
