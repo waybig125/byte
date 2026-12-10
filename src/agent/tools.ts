@@ -8,7 +8,7 @@ export function toScreen(x: number, y: number) {
 
 const APP_PARAM = {
   type: "string",
-  description: "Optional: exact app name to bring to the front before sending keys (e.g. 'Blender'). Recommended whenever the target app may not be focused.",
+  description: "Exact name of the app this action targets (e.g. 'Brave Browser', 'Blender'). It is brought to the front first so the click/keys land on the first try. Always pass it.",
 };
 
 const pt = (desc: string) => ({ type: "number", description: desc });
@@ -47,7 +47,7 @@ export const functionDeclarations = [
     name: "hover_element",
     description:
       "Move the mouse over an element WITHOUT clicking, to reveal hover-only UI (video player controls like the YouTube settings gear, dropdown menus, tooltips). Describe it like click_element, e.g. 'the center of the YouTube video player'.",
-    parametersJsonSchema: { type: "object", properties: { description: { type: "string" } }, required: ["description"] },
+    parametersJsonSchema: { type: "object", properties: { description: { type: "string" }, app: APP_PARAM }, required: ["description"] },
   },
   {
     name: "click_element",
@@ -59,6 +59,7 @@ export const functionDeclarations = [
         description: { type: "string" },
         button: { type: "string", enum: ["left", "right"] },
         double: { type: "boolean" },
+        app: APP_PARAM,
       },
       required: ["description"],
     },
@@ -255,6 +256,8 @@ async function ensureFocus(app?: string): Promise<string> {
 }
 
 const KEYBOARD_TOOLS = new Set(["press_keys", "type_text", "navigate_current_tab"]);
+/** Pointer tools also need the target app active first, or macOS eats the first click to activate the window. */
+const POINTER_TOOLS = new Set(["click_element", "hover_element", "click", "move_cursor", "scroll"]);
 
 const LABELS: Record<string, (a: any) => string> = {
   type_text: (a) => `⌨ typing “${String(a.text ?? "").slice(0, 24)}”`,
@@ -278,7 +281,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
     await sleep(250);
   }
   let focused = "";
-  if (KEYBOARD_TOOLS.has(name)) focused = await ensureFocus(args?.app);
+  if (KEYBOARD_TOOLS.has(name) || POINTER_TOOLS.has(name)) focused = await ensureFocus(args?.app);
   try {
     switch (name) {
       case "hover_element": {
@@ -310,7 +313,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
         await invoke("mouse_click", { button: args.button ?? "left", double: !!args.double });
         await sleep(350);
         host.pushFrame();
-        return { ok: true, clicked_at: pt };
+        return { ok: true, clicked_at: pt, app_in_front: focused };
       }
       case "click": {
         const p = toScreen(args.x, args.y);
