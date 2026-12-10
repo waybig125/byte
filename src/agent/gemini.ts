@@ -1,7 +1,7 @@
 import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
 import { invoke } from "@tauri-apps/api/core";
 import { Mic, Speaker } from "./audio";
-import { functionDeclarations, runTool, type ToolHost } from "./tools";
+import { functionDeclarations, runTool, trackFrontmost, type ToolHost } from "./tools";
 
 const SYSTEM = `You are Byte, a tiny, adorable hacker cat mascot who lives on the user's Mac screen.
 You wear a glossy black visor helmet with pink glass cat ears, a headset and a little hoodie.
@@ -32,6 +32,7 @@ Rules:
   Example — change YouTube quality: hover_element("center of the YouTube video player") → click_element("settings gear icon in the bottom-right of the video player controls") → click_element("Quality option in the settings menu") → click_element("1080p option").
   Multi-step menus: after each click, the next menu opens — keep clicking with click_element; do not hover again unless the menu closed.
 - POPUPS, SPLASH SCREENS, DIALOGS: if a popup/splash/modal covers what you need (e.g. the Blender splash screen, "What's new" sheets, cookie banners, update prompts), dismiss it FIRST: press_keys(["esc"]); if it is still there, click_element on an empty area OUTSIDE the popup (e.g. "empty dark grid area of the 3D viewport outside the splash screen") or on its close/X/"Not now"/"Skip" button. Then continue the task.
+- FOCUS: keystrokes (press_keys, type_text, navigate_current_tab) go to the FRONTMOST app. Always pass app="<exact app name>" on keyboard tools so the right app is brought to the front first (e.g. press_keys(["esc"], app="Blender")). Tool results report keys_sent_to_app — if it is not the app you meant, retry with the app parameter. Clicking a window also focuses it.
 - APP SHORTCUTS: use the keyboard shortcuts you know for pro apps. Some apps (Blender!) apply shortcuts to the panel UNDER THE MOUSE, so hover_element the right area first.
   Blender: dismiss splash (esc / click outside) → hover_element("center of the 3D viewport") → click_element("the default cube in the 3D viewport") to select → press_keys(["x"]) then press_keys(["enter"]) (or press_keys(["delete"])) to delete. Other Blender keys: a select all, g move, r rotate, s scale, tab edit mode, shift+a add menu, numpad . frame selected, cmd+z undo, cmd+s save.
 - After each click, check the next frame: did the expected thing happen? If not, describe the element differently and retry.
@@ -167,6 +168,7 @@ export class ByteAgent {
     if (!this.alive || this.framing || !("__TAURI_INTERNALS__" in window)) return; // screen capture is app-only
     this.framing = true;
     try {
+      trackFrontmost();
       const raw = await invoke<string>("capture_screen");
       const data = await withGrid(raw).catch(() => raw);
       this.session?.sendRealtimeInput({ video: { data, mimeType: "image/jpeg" } });

@@ -81,6 +81,8 @@ pub fn run() {
             system::list_apps,
             system::find_files,
             system::open_path,
+            system::frontmost_app,
+            system::activate_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Byte");

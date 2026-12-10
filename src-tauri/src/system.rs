@@ -100,3 +100,20 @@ pub async fn open_path(target: String, reveal: Option<bool>) -> Result<(), Strin
     let out = cmd.arg(&target).output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
+
+/// Name of the frontmost application process (e.g. "Blender", "Brave Browser", "byte").
+#[tauri::command]
+pub async fn frontmost_app() -> Result<String, String> {
+    let out = Command::new("osascript")
+        .args(["-e", "tell application \"System Events\" to get name of first application process whose frontmost is true"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Bring an app to the front so keystrokes go to it.
+#[tauri::command]
+pub async fn activate_app(name: String) -> Result<(), String> {
+    let script = format!("tell application \"{}\" to activate", name.replace('"', ""));
+    osa_raw(&script)
+}

@@ -6,6 +6,11 @@ export function toScreen(x: number, y: number) {
   return { x: (x / 1000) * window.screen.width, y: (y / 1000) * window.screen.height };
 }
 
+const APP_PARAM = {
+  type: "string",
+  description: "Optional: exact app name to bring to the front before sending keys (e.g. 'Blender'). Recommended whenever the target app may not be focused.",
+};
+
 const pt = (desc: string) => ({ type: "number", description: desc });
 
 /**
@@ -90,18 +95,18 @@ export const functionDeclarations = [
   {
     name: "type_text",
     description: "Type text into the currently focused field. Set submit=true to press Enter afterwards (e.g. to run a search).",
-    parametersJsonSchema: { type: "object", properties: { text: { type: "string" }, submit: { type: "boolean" } }, required: ["text"] },
+    parametersJsonSchema: { type: "object", properties: { text: { type: "string" }, submit: { type: "boolean" }, app: APP_PARAM }, required: ["text"] },
   },
   {
     name: "navigate_current_tab",
     description:
       "Go to a URL or run a web search IN THE CURRENT browser tab (focuses the address bar with cmd+L, types, presses Enter). Use this instead of open_url whenever a browser tab is already open.",
-    parametersJsonSchema: { type: "object", properties: { query_or_url: { type: "string" } }, required: ["query_or_url"] },
+    parametersJsonSchema: { type: "object", properties: { query_or_url: { type: "string" }, app: APP_PARAM }, required: ["query_or_url"] },
   },
   {
     name: "press_keys",
     description: 'Press a key or chord, e.g. ["cmd","space"], ["cmd","t"], ["enter"], ["cmd","shift","4"].',
-    parametersJsonSchema: { type: "object", properties: { keys: { type: "array", items: { type: "string" } } }, required: ["keys"] },
+    parametersJsonSchema: { type: "object", properties: { keys: { type: "array", items: { type: "string" } }, app: APP_PARAM }, required: ["keys"] },
   },
   {
     name: "open_app",
@@ -214,6 +219,43 @@ const SETTINGS: Record<string, string> = {
   login_items: "com.apple.LoginItems-Settings.extension",
 };
 
+/** Last app the user was working in that isn't Byte itself — keystrokes must go there. */
+let lastExternalApp = "";
+const isByte = (n: string) => /^byte$/i.test(n.trim());
+
+/** Called with each screen frame so we always know the user's real working app. */
+export async function trackFrontmost(): Promise<string> {
+  try {
+    const n = await invoke<string>("frontmost_app");
+    if (n && !isByte(n)) lastExternalApp = n;
+    return n;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Make sure keystrokes go to the right app: an explicit target app if given,
+ * otherwise if Byte's own panel is frontmost, hand focus back to the user's last app.
+ */
+async function ensureFocus(app?: string): Promise<string> {
+  if (app) {
+    await invoke("activate_app", { name: app }).catch(() => {});
+    await sleep(250);
+    lastExternalApp = app;
+    return app;
+  }
+  const front = await trackFrontmost();
+  if (isByte(front) && lastExternalApp) {
+    await invoke("activate_app", { name: lastExternalApp }).catch(() => {});
+    await sleep(250);
+    return lastExternalApp;
+  }
+  return front;
+}
+
+const KEYBOARD_TOOLS = new Set(["press_keys", "type_text", "navigate_current_tab"]);
+
 const LABELS: Record<string, (a: any) => string> = {
   type_text: (a) => `⌨ typing “${String(a.text ?? "").slice(0, 24)}”`,
   press_keys: (a) => `⌘ ${(a.keys ?? []).join(" + ")}`,
@@ -235,6 +277,8 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
     takeover(LABELS[name](args ?? {}));
     await sleep(250);
   }
+  let focused = "";
+  if (KEYBOARD_TOOLS.has(name)) focused = await ensureFocus(args?.app);
   try {
     switch (name) {
       case "hover_element": {
@@ -341,7 +385,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
     }
     await sleep(350);
     host.pushFrame();
-    return { ok: true };
+    return focused ? { ok: true, keys_sent_to_app: focused } : { ok: true };
   } catch (e) {
     host.emote("error", 2000);
     return { error: String(e) };
