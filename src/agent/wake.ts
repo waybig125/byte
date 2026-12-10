@@ -22,9 +22,11 @@ function wav(pcm: Int16Array, rate = 16000): string {
 
 /** Loose match so accents / mis-transcriptions still count ("hey mew bit", "hey moo bit", "hi meowbit", "a new bit"…). */
 export function isWake(text: string): boolean {
-  const t = text.toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ");
-  if (/m(e|i)?(e|o|u|w)+\s?(w\s?)?b(i|e|u)(t|d)/.test(t.replace(/ /g, ""))) return true; // mewbit, meowbit, moobit, mubit
-  return /\b(hey|hay|hi|ok|okay|a)\b.{0,6}\b(mew|meow|mu|moo|new|mio|mewl)\b.{0,3}\b(bit|bid|bits|bet|but|bed)\b/.test(t);
+  const t = " " + text.toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim() + " ";
+  const flat = t.replace(/ /g, "");
+  if (/m(e|i|y)?(e|o|u|w)+(w)?b(i|e|u|y)(t|d)/.test(flat)) return true; // mewbit, meowbit, moobit, mubit
+  // common mishearings, only when greeted ("hey you bet", "hi new bit", "hey muted")
+  return / (hey|hay|hi|ok|okay|yo) (you bet|new bit|moo bit|mew bit|meow bit|mo bit|muted|mute it|mood bit|nubit|newbit|mobit|move it) /.test(t);
 }
 
 /** Transcribe a short clip with a cheap Gemini model. Thinking is disabled so tokens aren't eaten by reasoning. */
@@ -34,7 +36,7 @@ async function transcribe(b64wav: string): Promise<string> {
   const thinking = /2\.5/.test(model) ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" };
   const body = (gc: object) =>
     JSON.stringify({
-      contents: [{ parts: [{ inlineData: { mimeType: "audio/wav", data: b64wav } }, { text: 'Transcribe this short English clip exactly. The speaker may be saying the name "Mewbit". Output only the words, or "-" if there is no speech.' }] }],
+      contents: [{ parts: [{ inlineData: { mimeType: "audio/wav", data: b64wav } }, { text: 'Transcribe this clip. Vocabulary note: the speaker may address an assistant named \"Mewbit\" (sounds like mew-bit / moo-bit / you bet); if you hear that name, write it as Mewbit. Output only the words, or - if there is no speech.' }] }],
       generationConfig: { temperature: 0, maxOutputTokens: 40, ...gc },
     });
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
