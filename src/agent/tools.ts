@@ -282,6 +282,14 @@ async function ensureFocus(app?: string): Promise<string> {
  * Before clicking at a point: find the app that owns the window under that point and bring it
  * to the front if it isn't already — otherwise macOS uses the first click just to activate it.
  */
+/** Arrive at the target with real mouse movement so the page registers hover, then pause briefly. */
+async function hoverNudge(p: { x: number; y: number }) {
+  await invoke("mouse_move", { x: p.x - 8, y: p.y - 4 });
+  await sleep(40);
+  await invoke("mouse_move", p);
+  await sleep(120);
+}
+
 async function focusAt(p: { x: number; y: number }): Promise<string> {
   try {
     const owner = await invoke<{ name: string; pid: number } | null>("app_at_point", p);
@@ -289,7 +297,12 @@ async function focusAt(p: { x: number; y: number }): Promise<string> {
     const front = await invoke<string>("frontmost_app").catch(() => "");
     if (front !== owner.name) {
       await invoke("activate_pid", { pid: owner.pid }).catch(() => invoke("activate_app", { name: owner.name }));
-      await sleep(300);
+      // activation is async — wait until macOS confirms it's frontmost (max ~1s), then let the window settle
+      for (let i = 0; i < 10; i++) {
+        await sleep(100);
+        if ((await invoke<string>("frontmost_app").catch(() => "")) === owner.name) break;
+      }
+      await sleep(150);
     }
     lastExternalApp = owner.name;
     return owner.name;
@@ -354,7 +367,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
         const kind = args.double ? "double" : args.button === "right" ? "right" : "left";
         await ghostTo(p.x, p.y, kind, `🎯 ${String(args.description).slice(0, 26)}`);
         focused = (await focusAt(p)) || focused;
-        await invoke("mouse_move", p);
+        await hoverNudge(p);
         await invoke("mouse_click", { button: args.button ?? "left", double: !!args.double });
         await sleep(350);
         host.pushFrame();
@@ -365,7 +378,7 @@ export async function runTool(name: string, args: any, host: ToolHost): Promise<
         const kind = args.double ? "double" : args.button === "right" ? "right" : "left";
         await ghostTo(p.x, p.y, kind);
         focused = (await focusAt(p)) || focused;
-        await invoke("mouse_move", p);
+        await hoverNudge(p);
         await invoke("mouse_click", { button: args.button ?? "left", double: !!args.double });
         break;
       }

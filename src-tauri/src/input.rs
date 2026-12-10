@@ -29,10 +29,17 @@ pub fn mouse_click(button: Option<String>, double: Option<bool>) -> Result<(), S
         Some("middle") => Button::Middle,
         _ => Button::Left,
     };
+    // Real press/release with a short hold — some web pages ignore zero-duration synthetic clicks.
+    let hold = std::time::Duration::from_millis(40);
     with_enigo(|e| {
-        e.button(b, Direction::Click).map_err(|e| e.to_string())?;
+        e.button(b, Direction::Press).map_err(|e| e.to_string())?;
+        std::thread::sleep(hold);
+        e.button(b, Direction::Release).map_err(|e| e.to_string())?;
         if double.unwrap_or(false) {
-            e.button(b, Direction::Click).map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            e.button(b, Direction::Press).map_err(|e| e.to_string())?;
+            std::thread::sleep(hold);
+            e.button(b, Direction::Release).map_err(|e| e.to_string())?;
         }
         Ok(())
     })
