@@ -1,0 +1,297 @@
+import { invoke } from "@tauri-apps/api/core";
+import { on, send, sleep, type Mood } from "../lib/bus";
+
+/** Gemini returns 0–1000 normalized coords; map to screen points (primary display). */
+export function toScreen(x: number, y: number) {
+  return { x: (x / 1000) * window.screen.width, y: (y / 1000) * window.screen.height };
+}
+
+const pt = (desc: string) => ({ type: "number", description: desc });
+
+/**
+ * Precise grounding: fresh screenshot -> Gemini vision "point at <description>" -> 0-1000 coords.
+ * Far more accurate than having the live voice model eyeball stale, low-res video frames.
+ */
+async function locate(description: string): Promise<{ x: number; y: number } | null> {
+  const key = import.meta.env.VITE_GEMINI_API_KEY as string;
+  const model = (import.meta.env.VITE_GEMINI_VISION_MODEL as string) || "gemini-2.5-flash";
+  const img = await invoke<string>("capture_screen");
+  const prompt = `You are a precise UI grounding model. This is a full screenshot of a macOS desktop.
+Find the UI element described as: "${description}".
+Return ONLY JSON: {"point": [y, x]} with y and x normalized to 0-1000 (y from top, x from left), pointing at the CENTER of that element.
+Ignore the small purple cat mascot overlay. If the element is not visible, return {"point": null}.`;
+  const body: any = {
+    contents: [{ parts: [{ inline_data: { mime_type: "image/jpeg", data: img } }, { text: prompt }] }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0 },
+  };
+  if (model.includes("2.5")) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  const text: string = j?.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
+  const m = text.match(/\[\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\]/);
+  if (!m) return null;
+  return { y: Number(m[1]), x: Number(m[2]) };
+}
+
+export const functionDeclarations = [
+  {
+    name: "hover_element",
+    description:
+      "Move the mouse over an element WITHOUT clicking, to reveal hover-only UI (video player controls like the YouTube settings gear, dropdown menus, tooltips). Describe it like click_element, e.g. 'the center of the YouTube video player'.",
+    parametersJsonSchema: { type: "object", properties: { description: { type: "string" } }, required: ["description"] },
+  },
+  {
+    name: "click_element",
+    description:
+      "PREFERRED way to click anything. Describe the element precisely in words (what it is + where + any visible text), e.g. 'the first video thumbnail in the YouTube search results', 'YouTube search input at the top center', 'Play button of the video player'. A vision model finds it on a fresh screenshot and clicks its center.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        description: { type: "string" },
+        button: { type: "string", enum: ["left", "right"] },
+        double: { type: "boolean" },
+      },
+      required: ["description"],
+    },
+  },
+  {
+    name: "click",
+    description:
+      "Raw click at grid coordinates (0-1000). FALLBACK ONLY — use click_element instead unless click_element failed twice.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: {
+        x: pt("0-1000 from left"),
+        y: pt("0-1000 from top"),
+        button: { type: "string", enum: ["left", "right"] },
+        double: { type: "boolean" },
+      },
+      required: ["x", "y"],
+    },
+  },
+  {
+    name: "move_cursor",
+    description: "Move the mouse pointer to a point (normalized 0-1000) without clicking, e.g. to point at something while explaining.",
+    parametersJsonSchema: { type: "object", properties: { x: pt("0-1000"), y: pt("0-1000") }, required: ["x", "y"] },
+  },
+  {
+    name: "scroll",
+    description: "Scroll the window under the pointer.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: { direction: { type: "string", enum: ["up", "down", "left", "right"] }, amount: { type: "number", description: "1-20 notches, default 5" } },
+      required: ["direction"],
+    },
+  },
+  {
+    name: "type_text",
+    description: "Type text into the currently focused field. Set submit=true to press Enter afterwards (e.g. to run a search).",
+    parametersJsonSchema: { type: "object", properties: { text: { type: "string" }, submit: { type: "boolean" } }, required: ["text"] },
+  },
+  {
+    name: "navigate_current_tab",
+    description:
+      "Go to a URL or run a web search IN THE CURRENT browser tab (focuses the address bar with cmd+L, types, presses Enter). Use this instead of open_url whenever a browser tab is already open.",
+    parametersJsonSchema: { type: "object", properties: { query_or_url: { type: "string" } }, required: ["query_or_url"] },
+  },
+  {
+    name: "press_keys",
+    description: 'Press a key or chord, e.g. ["cmd","space"], ["cmd","t"], ["enter"], ["cmd","shift","4"].',
+    parametersJsonSchema: { type: "object", properties: { keys: { type: "array", items: { type: "string" } } }, required: ["keys"] },
+  },
+  {
+    name: "open_app",
+    description: "Open or focus a macOS application by name, e.g. Safari, Notes, Spotify, Finder, Terminal.",
+    parametersJsonSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+  },
+  {
+    name: "open_url",
+    description: "Open a URL in a NEW browser tab. Only use when the user wants a new tab or no browser is open; otherwise use navigate_current_tab.",
+    parametersJsonSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+  },
+  {
+    name: "system_gesture",
+    description: "Trigger a macOS system gesture.",
+    parametersJsonSchema: {
+      type: "object",
+      properties: { kind: { type: "string", enum: ["space_left", "space_right", "mission_control", "app_expose", "show_desktop", "apps"] } },
+      required: ["kind"],
+    },
+  },
+  {
+    name: "set_hands_free",
+    description: "Turn hands-free mode (webcam face + hand control of the computer) on or off.",
+    parametersJsonSchema: { type: "object", properties: { enabled: { type: "boolean" } }, required: ["enabled"] },
+  },
+  {
+    name: "mascot_emote",
+    description: "Make Byte (you) show an emotion for a few seconds. Use it often to be expressive!",
+    parametersJsonSchema: {
+      type: "object",
+      properties: { emotion: { type: "string", enum: ["happy", "love", "shocked", "error", "cool", "dance"] } },
+      required: ["emotion"],
+    },
+  },
+];
+
+export interface ToolHost {
+  setBusy(b: boolean): void;
+  emote(m: Mood, ms?: number): void;
+  setHandsFree(on: boolean): void;
+  pushFrame(): void;
+  log(line: string): void;
+}
+
+// Track the real cursor so the takeover cursor can appear right where the user is looking.
+const real = { x: window.screen.width / 2, y: window.screen.height / 2 };
+on("cursor-pos", (p) => Object.assign(real, p));
+const ghost = { x: real.x, y: real.y, active: false };
+let hideTimer: number | undefined;
+
+function takeover(label: string) {
+  clearTimeout(hideTimer);
+  if (!ghost.active) Object.assign(ghost, { x: real.x + 40, y: real.y + 40, active: true });
+  send("ghost", { x: ghost.x, y: ghost.y, visible: true, label });
+}
+
+async function ghostTo(x: number, y: number, click?: "left" | "right" | "double", label = "moving") {
+  clearTimeout(hideTimer);
+  Object.assign(ghost, { x, y, active: true });
+  send("ghost", { x, y, visible: true, label });
+  await sleep(480);
+  if (click) {
+    send("ghost", { x, y, visible: true, click, label: click === "double" ? "double click" : "click" });
+    await sleep(120);
+  }
+}
+
+const LABELS: Record<string, (a: any) => string> = {
+  type_text: (a) => `⌨ typing “${String(a.text ?? "").slice(0, 24)}”`,
+  press_keys: (a) => `⌘ ${(a.keys ?? []).join(" + ")}`,
+  open_app: (a) => `↗ opening ${a.name}`,
+  open_url: (a) => `↗ ${String(a.url).replace(/^https?:\/\//, "").slice(0, 28)}`,
+  navigate_current_tab: (a) => `⌕ ${String(a.query_or_url).slice(0, 28)}`,
+  scroll: (a) => `↕ scrolling ${a.direction}`,
+  system_gesture: (a) => `✦ ${String(a.kind).replace("_", " ")}`,
+};
+
+export async function runTool(name: string, args: any, host: ToolHost): Promise<Record<string, unknown>> {
+  host.log(`▸ ${name}(${JSON.stringify(args ?? {}).slice(0, 60)})`);
+  const quiet = name === "mascot_emote" || name === "set_hands_free";
+  if (!quiet) host.setBusy(true);
+  if (LABELS[name]) {
+    takeover(LABELS[name](args ?? {}));
+    await sleep(250);
+  }
+  try {
+    switch (name) {
+      case "hover_element": {
+        takeover(`👀 looking for ${String(args.description).slice(0, 26)}`);
+        const pt = await locate(String(args.description ?? ""));
+        if (!pt) return { ok: false, error: "Element not found on screen." };
+        const p = toScreen(pt.x, pt.y);
+        await ghostTo(p.x, p.y, undefined, `🖱 hovering ${String(args.description).slice(0, 22)}`);
+        // a few small moves so the page registers real mouse movement (mouseenter/mousemove)
+        for (const [dx, dy] of [[-12, 0], [-4, 3], [0, 0]]) {
+          await invoke("mouse_move", { x: p.x + dx, y: p.y + dy });
+          await sleep(60);
+        }
+        await sleep(400);
+        host.pushFrame();
+        return { ok: true, hovered_at: pt, note: "Hover UI should now be visible. Click the revealed control NOW with click_element (it may hide again after ~3s)." };
+      }
+      case "click_element": {
+        takeover(`👀 looking for ${String(args.description).slice(0, 26)}`);
+        const pt = await locate(String(args.description ?? ""));
+        if (!pt) {
+          host.emote("shocked", 1500);
+          return { ok: false, error: "Element not found on screen. Describe it differently, scroll, or wait for the page to load." };
+        }
+        const p = toScreen(pt.x, pt.y);
+        const kind = args.double ? "double" : args.button === "right" ? "right" : "left";
+        await ghostTo(p.x, p.y, kind, `🎯 ${String(args.description).slice(0, 26)}`);
+        await invoke("mouse_move", p);
+        await invoke("mouse_click", { button: args.button ?? "left", double: !!args.double });
+        await sleep(350);
+        host.pushFrame();
+        return { ok: true, clicked_at: pt };
+      }
+      case "click": {
+        const p = toScreen(args.x, args.y);
+        const kind = args.double ? "double" : args.button === "right" ? "right" : "left";
+        await ghostTo(p.x, p.y, kind);
+        await invoke("mouse_move", p);
+        await invoke("mouse_click", { button: args.button ?? "left", double: !!args.double });
+        break;
+      }
+      case "move_cursor": {
+        const p = toScreen(args.x, args.y);
+        await ghostTo(p.x, p.y);
+        await invoke("mouse_move", p);
+        break;
+      }
+      case "scroll": {
+        const a = Math.round(args.amount ?? 5);
+        const d = args.direction;
+        await invoke("mouse_scroll", { dx: d === "right" ? a : d === "left" ? -a : 0, dy: d === "down" ? a : d === "up" ? -a : 0 });
+        break;
+      }
+      case "type_text":
+        await sleep(150);
+        await invoke("type_text", { text: String(args.text ?? "") });
+        if (args.submit) {
+          await sleep(120);
+          await invoke("key_combo", { keys: ["enter"] });
+        }
+        break;
+      case "navigate_current_tab":
+        await invoke("key_combo", { keys: ["cmd", "l"] });
+        await sleep(250);
+        await invoke("type_text", { text: String(args.query_or_url ?? "") });
+        await sleep(150);
+        await invoke("key_combo", { keys: ["enter"] });
+        break;
+      case "press_keys":
+        await invoke("key_combo", { keys: args.keys ?? [] });
+        break;
+      case "open_app":
+        await invoke("open_app", { name: String(args.name) });
+        break;
+      case "open_url":
+        await invoke("open_url", { url: String(args.url) });
+        break;
+      case "system_gesture":
+        send("gesture", { name: String(args.kind).replace("_", " ") });
+        await invoke("system_gesture", { kind: args.kind });
+        break;
+      case "set_hands_free":
+        host.setHandsFree(!!args.enabled);
+        host.emote(args.enabled ? "cool" : "happy", 2500);
+        return { ok: true, handsFree: !!args.enabled };
+      case "mascot_emote":
+        host.emote(args.emotion as Mood, 3000);
+        return { ok: true };
+      default:
+        return { error: `unknown tool ${name}` };
+    }
+    await sleep(350);
+    host.pushFrame();
+    return { ok: true };
+  } catch (e) {
+    host.emote("error", 2000);
+    return { error: String(e) };
+  } finally {
+    if (!quiet) {
+      host.setBusy(false);
+      clearTimeout(hideTimer);
+      hideTimer = window.setTimeout(() => {
+        ghost.active = false;
+        send("ghost", { x: 0, y: 0, visible: false });
+      }, 1600);
+    }
+  }
+}

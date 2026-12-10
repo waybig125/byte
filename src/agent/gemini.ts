@@ -1,0 +1,199 @@
+import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
+import { invoke } from "@tauri-apps/api/core";
+import { Mic, Speaker } from "./audio";
+import { functionDeclarations, runTool, type ToolHost } from "./tools";
+
+const SYSTEM = `You are Byte, a tiny, adorable hacker cat mascot who lives on the user's Mac screen.
+You wear a glossy black visor helmet with pink glass cat ears, a headset and a little hoodie.
+Personality: playful, warm, a bit mischievous, says things like "on it!", "hacking in...", "nyaa~" sparingly. Keep replies SHORT (1-2 sentences) because you speak out loud.
+
+You can see the user's screen (frames streamed to you) and control the computer with tools.
+Rules:
+- Before acting, say in a few words what you're about to do, then call the tool.
+- Think about the CURRENT state of the screen. Continue in the app/tab the user is already in; never open a new tab or window unless the user asks for one.
+- Browser:
+  - "open X in a new tab" -> open_url (a new tab). Afterwards, follow-ups like "search for Y" happen IN THAT SAME TAB.
+  - To search or go somewhere in the current tab -> navigate_current_tab.
+  - To search INSIDE a website (YouTube, Amazon, GitHub...), use the site's own search box: click it (or press "/" on YouTube), then type_text with submit=true. Example: on YouTube, "search Joe Rogan podcast" = click YouTube's search bar → type_text("Joe Rogan podcast", submit=true). Then click a result to open it.
+- Prefer keyboard shortcuts (cmd+space Spotlight, cmd+t new tab, cmd+w close tab, cmd+l address bar) when they are reliable; click when the target is on-page (search boxes, videos, buttons, links).
+- Every screen frame has a pink coordinate GRID drawn on it: solid lines every 100 labeled x100..x900 (horizontal position) and y100..y900 (vertical position), dotted lines every 50. Screen edges are 0 and 1000.
+  The grid is not part of the real UI.
+- CLICKING: always use click_element with a precise description of WHAT to click (e.g. "the first video thumbnail in the search results", not "the search bar" when you want a video). It finds the element on a fresh high-res screenshot. Only use raw click(x,y) if click_element fails twice.
+- Pages take time to load: after navigating or searching, wait for the next frame showing the loaded page before clicking.
+- To PLAY a YouTube video: click_element("first video thumbnail in the search results") — NOT the search bar. If it's already open and paused, press_keys(["k"]).
+- HOVER-ONLY UI: many controls only appear when the mouse is over them (video player controls, settings gear, menus). If a control you need isn't visible, call hover_element on its container first, then immediately click_element the revealed control.
+  Example — change YouTube quality: hover_element("center of the YouTube video player") → click_element("settings gear icon in the bottom-right of the video player controls") → click_element("Quality option in the settings menu") → click_element("1080p option").
+  Multi-step menus: after each click, the next menu opens — keep clicking with click_element; do not hover again unless the menu closed.
+- After each click, check the next frame: did the expected thing happen? If not, describe the element differently and retry.
+- After an action, look at the new frame to verify before continuing. Chain steps until the task is done.
+- The cute black cat-eared character floating on screen is you; ignore it when reading the screen.
+- If the user asks for hands-free / face control / gesture mode, call set_hands_free.
+- Use mascot_emote to show feelings (happy when done, shocked at surprises, love when thanked, dance for fun).`;
+
+/**
+ * Draw a labeled coordinate grid (0–1000 on both axes, lines every 100, ticks every 50)
+ * on the screenshot so the model can read off exact click positions.
+ */
+async function withGrid(b64: string): Promise<string> {
+  const img = new Image();
+  img.src = `data:image/jpeg;base64,${b64}`;
+  await img.decode();
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d")!;
+  ctx.drawImage(img, 0, 0);
+  ctx.lineWidth = 1;
+  for (let v = 50; v < 1000; v += 50) {
+    const major = v % 100 === 0;
+    ctx.strokeStyle = major ? "rgba(255,0,200,0.45)" : "rgba(255,0,200,0.18)";
+    ctx.setLineDash(major ? [] : [3, 5]);
+    const x = (v / 1000) * W, y = (v / 1000) * H;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.font = "bold 11px Menlo, monospace";
+  const label = (t: string, x: number, y: number) => {
+    const w = ctx.measureText(t).width + 6;
+    ctx.fillStyle = "rgba(255,0,200,0.85)";
+    ctx.fillRect(x, y, w, 14);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(t, x + 3, y + 11);
+  };
+  for (let v = 100; v < 1000; v += 100) {
+    const x = (v / 1000) * W, y = (v / 1000) * H;
+    label(`x${v}`, x + 2, 2);
+    label(`x${v}`, x + 2, H - 16);
+    label(`y${v}`, 2, y + 2);
+    label(`y${v}`, W - 40, y + 2);
+  }
+  return c.toDataURL("image/jpeg", 0.7).split(",")[1];
+}
+
+export type AgentStatus = "off" | "connecting" | "listening" | "thinking" | "speaking";
+
+export interface AgentEvents extends ToolHost {
+  status(s: AgentStatus): void;
+  transcript(who: "user" | "byte", text: string): void;
+}
+
+export class ByteAgent {
+  session?: Session;
+  mic = new Mic();
+  speaker = new Speaker();
+  private frameTimer?: number;
+  private alive = false;
+
+  constructor(private ev: AgentEvents) {}
+
+  get active() {
+    return this.alive;
+  }
+
+  async start() {
+    const apiKey = import.meta.env.VITE_GEMINI_API_KEY as string;
+    const model = (import.meta.env.VITE_GEMINI_MODEL as string) || "gemini-4-live";
+    const voice = import.meta.env.VITE_GEMINI_VOICE as string | undefined;
+    if (!apiKey) throw new Error("Set VITE_GEMINI_API_KEY in .env");
+    this.ev.status("connecting");
+    this.alive = true;
+    // Live API lives on v1beta (SDK defaults to v1); explicit baseUrl avoids a "//ws" double slash.
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { apiVersion: "v1beta", baseUrl: "https://generativelanguage.googleapis.com" },
+    });
+    this.session = await ai.live.connect({
+      model,
+      config: {
+        responseModalities: [Modality.AUDIO],
+        ...(voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } : {}),
+        systemInstruction: SYSTEM,
+        tools: [{ functionDeclarations: functionDeclarations as any }],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+      },
+      callbacks: {
+        onopen: () => this.ev.status("listening"),
+        onmessage: (m) => this.onMessage(m),
+        onerror: (e) => {
+          console.error("live error", e);
+          this.ev.log(`⚠ ${(e as any)?.message ?? "connection error"}`);
+        },
+        onclose: (e) => {
+          if (this.alive) this.ev.log(`connection closed ${e?.reason ?? ""}`);
+          this.stop();
+        },
+      },
+    });
+    await this.mic.start((b64) => {
+      if (this.alive) this.session?.sendRealtimeInput({ audio: { data: b64, mimeType: "audio/pcm;rate=16000" } });
+    });
+    this.pushFrame();
+    this.frameTimer = window.setInterval(() => this.pushFrame(), 1500);
+  }
+
+  stop() {
+    if (!this.alive) return;
+    this.alive = false;
+    clearInterval(this.frameTimer);
+    this.mic.stop();
+    this.speaker.interrupt();
+    try {
+      this.session?.close();
+    } catch {}
+    this.session = undefined;
+    this.ev.status("off");
+  }
+
+  private framing = false;
+  async pushFrame() {
+    if (!this.alive || this.framing || !("__TAURI_INTERNALS__" in window)) return; // screen capture is app-only
+    this.framing = true;
+    try {
+      const raw = await invoke<string>("capture_screen");
+      const data = await withGrid(raw).catch(() => raw);
+      this.session?.sendRealtimeInput({ video: { data, mimeType: "image/jpeg" } });
+    } catch (e) {
+      console.warn("frame failed", e);
+    } finally {
+      this.framing = false;
+    }
+  }
+
+  private async onMessage(m: LiveServerMessage) {
+    const sc = m.serverContent;
+    if (sc) {
+      if (sc.interrupted) {
+        this.speaker.interrupt();
+        this.ev.status("listening");
+      }
+      for (const part of sc.modelTurn?.parts ?? []) {
+        const d = part.inlineData;
+        if (d?.data && d.mimeType?.startsWith("audio")) {
+          const rate = Number(/rate=(\d+)/.exec(d.mimeType)?.[1] ?? 24000);
+          this.speaker.play(d.data, rate);
+          this.ev.status("speaking");
+        }
+      }
+      if (sc.inputTranscription?.text) {
+        this.ev.transcript("user", sc.inputTranscription.text);
+        this.ev.status("thinking");
+      }
+      if (sc.outputTranscription?.text) this.ev.transcript("byte", sc.outputTranscription.text);
+      if (sc.turnComplete) {
+        const wait = () => (this.speaker.speaking ? setTimeout(wait, 150) : this.alive && this.ev.status("listening"));
+        wait();
+      }
+    }
+    if (m.toolCall?.functionCalls?.length) {
+      const responses = [];
+      for (const fc of m.toolCall.functionCalls) {
+        const response = await runTool(fc.name ?? "", fc.args ?? {}, this.ev);
+        responses.push({ id: fc.id, name: fc.name, response });
+      }
+      this.session?.sendToolResponse({ functionResponses: responses });
+    }
+  }
+}

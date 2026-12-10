@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+@theme {
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --color-ink: #0b0b12;
+  --color-glass: #14141f;
+  --color-line: #262636;
+  --color-pink: #f7a8ee;
+  --color-violet: #b06ad8;
+  --color-term: #39ff88;
+  --color-mute: #8a8aa3;
+}
+
+html, body, #root { height: 100%; margin: 0; }
+body.overlay { background: transparent !important; overflow: hidden; }
+body.panel {
+  background: radial-gradient(120% 80% at 50% 0%, #1d1530 0%, #0b0b12 55%) fixed;
+  color: #ecebf5;
+  font-family: var(--font-display);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@keyframes rain { from { transform: translateY(-50%); } to { transform: translateY(0%); } }
+@keyframes pulse-ring { 0% { transform: scale(1); opacity: .6 } 100% { transform: scale(1.6); opacity: 0 } }
+@keyframes ripple { 0% { r: 4; opacity: 1 } 100% { r: 34; opacity: 0 } }
+@keyframes caret { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+@keyframes dotbounce { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-6px) } }
+@keyframes floatz { 0% { transform: translate(0,0); opacity: 0 } 20% { opacity: 1 } 100% { transform: translate(18px,-30px); opacity: 0 } }
+@keyframes edgepulse { 0%, 100% { opacity: .65 } 50% { opacity: 1 } }
