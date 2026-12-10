@@ -32,6 +32,12 @@ pub fn run() {
             let _ = gs.register(Shortcut::new(Some(Modifiers::ALT), Code::Space));
             let _ = gs.register(Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space));
 
+            // Hide our own windows from screen captures so the agent never sees Byte itself.
+            for label in ["overlay", "panel"] {
+                if let Some(w) = app.get_webview_window(label) {
+                    let _ = w.set_content_protected(true);
+                }
+            }
             // Size the overlay to cover the primary monitor and make it click-through.
             if let Some(overlay) = app.get_webview_window("overlay") {
                 if let Ok(Some(mon)) = overlay.primary_monitor() {
