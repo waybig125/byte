@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
   <key>NSCameraUsageDescription</key>
-  <string>Byte uses the camera for hands-free face and hand control.</string>
+  <string>Mewbit uses the camera for hands-free face and hand control.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Byte listens so you can talk to it.</string>
+  <string>Mewbit listens so you can talk to it.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Byte triggers macOS gestures like switching desktops.</string>
+  <string>Mewbit triggers macOS gestures like switching desktops.</string>
 </dict>
 </plist>

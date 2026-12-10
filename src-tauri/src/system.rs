@@ -126,7 +126,7 @@ function run(argv) {
   for (var i = 0; i < list.length; i++) {
     var w = list[i], b = w.kCGWindowBounds;
     if (w.kCGWindowLayer !== 0 || !b) continue;
-    if (/^byte$/i.test(w.kCGWindowOwnerName)) continue;
+    if (/^(mewbit|byte)$/i.test(w.kCGWindowOwnerName)) continue;
     if (x >= b.X && x <= b.X + b.Width && y >= b.Y && y <= b.Y + b.Height) return w.kCGWindowOwnerName + "\t" + w.kCGWindowOwnerPID;
   }
   return "";
@@ -139,7 +139,7 @@ pub struct WinOwner {
     pid: i64,
 }
 
-/// Which app owns the topmost normal window at a screen point (points, top-left origin). Ignores Byte.
+/// Which app owns the topmost normal window at a screen point (points, top-left origin). Ignores Mewbit.
 #[tauri::command]
 pub async fn app_at_point(x: f64, y: f64) -> Result<Option<WinOwner>, String> {
     let out = Command::new("osascript")

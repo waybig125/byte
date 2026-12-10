@@ -152,7 +152,7 @@ export const functionDeclarations = [
   },
   {
     name: "mascot_emote",
-    description: "Make Byte (you) show an emotion for a few seconds. Use it often to be expressive!",
+    description: "Make Mewbit (you) show an emotion for a few seconds. Use it often to be expressive!",
     parametersJsonSchema: {
       type: "object",
       properties: { emotion: { type: "string", enum: ["happy", "love", "shocked", "error", "cool", "dance"] } },
@@ -220,9 +220,9 @@ const SETTINGS: Record<string, string> = {
   login_items: "com.apple.LoginItems-Settings.extension",
 };
 
-/** Last app the user was working in that isn't Byte itself — keystrokes must go there. */
+/** Last app the user was working in that isn't Mewbit itself — keystrokes must go there. */
 let lastExternalApp = "";
-const isByte = (n: string) => /^byte$/i.test(n.trim());
+const isByte = (n: string) => /^(mewbit|byte)$/i.test(n.trim());
 
 /** Called with each screen frame so we always know the user's real working app. */
 export async function trackFrontmost(): Promise<string> {
@@ -237,7 +237,7 @@ export async function trackFrontmost(): Promise<string> {
 
 /**
  * Make sure keystrokes go to the right app: an explicit target app if given,
- * otherwise if Byte's own panel is frontmost, hand focus back to the user's last app.
+ * otherwise if Mewbit's own panel is frontmost, hand focus back to the user's last app.
  */
 let installedApps: string[] | null = null;
 /** Map a loose name ("brave", "vs code") to an installed app name ("Brave Browser", "Visual Studio Code"). */
@@ -256,7 +256,7 @@ async function resolveApp(name: string): Promise<string> {
 
 /**
  * Make sure input goes to the right app: an explicit target app if given (loosely matched),
- * otherwise if Byte's own panel is frontmost, hand focus back to the user's last app.
+ * otherwise if Mewbit's own panel is frontmost, hand focus back to the user's last app.
  */
 async function ensureFocus(app?: string): Promise<string> {
   if (app) {

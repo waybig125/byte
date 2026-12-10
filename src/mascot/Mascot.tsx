@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { Mood } from "../lib/bus";
 
 /**
- * Byte v2 — original design: a chubby kitten in an oversized violet hoodie whose hood has
+ * Mewbit v2 — original design: a chubby kitten in an oversized violet hoodie whose hood has
  * felt cat ears; the face is a glossy little LED screen inside the hood; it hugs a tiny laptop
  * and has a USB-cable tail that wags. Reacts to cursor speed (energy), moods, voice, your face.
  */
@@ -20,7 +20,7 @@ export interface MascotProps {
   mouth: number;
   mouthRound: number;
   swing?: number;
-  /** 0..1 cursor speed — makes Byte excited / dizzy */
+  /** 0..1 cursor speed — makes Mewbit excited / dizzy */
   energy?: number;
   mirror?: FaceMirror | null;
   listeningLed?: boolean;

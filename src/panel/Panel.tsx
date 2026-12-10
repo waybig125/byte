@@ -2,10 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "motion/react";
 import { Mascot } from "../mascot/Mascot";
-import { ByteAgent, type AgentStatus } from "../agent/gemini";
+import { MewbitAgent, type AgentStatus } from "../agent/gemini";
 import { HandsFree } from "../handsfree/vision";
 import { EXIT_EVENT } from "../handsfree/face";
 import { on, send, type Mood } from "../lib/bus";
+import { WakeWord } from "../agent/wake";
 
 type Line = { who: "user" | "byte" | "sys"; text: string };
 
@@ -28,7 +29,7 @@ function dragWindow(e: React.MouseEvent) {
 export function Panel() {
   const [status, setStatus] = useState<AgentStatus>("off");
   const [lines, setLines] = useState<Line[]>([
-    { who: "sys", text: "press ⌥Space or tap the orb to wake Byte" },
+    { who: "sys", text: "say “hey Mewbit”, press ⌥Space, or tap the orb" },
   ]);
   const [busy, setBusy] = useState(false);
   const [emote, setEmote] = useState<Mood | null>(null);
@@ -102,9 +103,9 @@ export function Panel() {
     [sens, showToast, push],
   );
 
-  const agentRef = useRef<ByteAgent>();
+  const agentRef = useRef<MewbitAgent>();
   if (!agentRef.current) {
-    agentRef.current = new ByteAgent({
+    agentRef.current = new MewbitAgent({
       status: (s) => setStatus(s),
       transcript: (who, text) => push(who, text),
       setBusy,
@@ -131,6 +132,28 @@ export function Panel() {
     }
   }, [doEmote]);
 
+  // "hey Mewbit" wake word — listens only while the agent sleeps (mic can't be shared cleanly)
+  const [wakeOn, setWakeOn] = useState(() => {
+    try { return localStorage.getItem("wake") !== "0"; } catch { return true; }
+  });
+  const [wakeChecking, setWakeChecking] = useState(false);
+  const toggleAgentRef = useRef(toggleAgent);
+  toggleAgentRef.current = toggleAgent;
+  const wakeRef = useRef<WakeWord>();
+  wakeRef.current ??= new WakeWord(() => {
+    push("sys", "heard “hey Mewbit” ✨");
+    toggleAgentRef.current();
+  }, setWakeChecking);
+  useEffect(() => {
+    try { localStorage.setItem("wake", wakeOn ? "1" : "0"); } catch {}
+    const w = wakeRef.current!;
+    if (wakeOn && status === "off") {
+      const t = setTimeout(() => w.start().catch((e) => setErr(`wake word: ${String(e?.message ?? e).slice(0, 80)}`)), 400);
+      return () => clearTimeout(t);
+    }
+    w.stop();
+  }, [wakeOn, status]);
+
   // global shortcuts from Rust
   useEffect(() => {
     const u1 = on("toggle-agent", () => toggleAgent());
@@ -154,7 +177,7 @@ export function Panel() {
         send("mouth", v);
         setMouth(v);
       }
-      setMicLevel(a.mic.level);
+      setMicLevel(a.active ? a.mic.level : (wakeRef.current?.level ?? 0));
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -204,88 +227,118 @@ export function Panel() {
 
   const awake = status !== "off";
   const orbScale = 1 + Math.max(mouth.level, micLevel * 0.6) * 0.18;
+  const standby = !awake && wakeOn;
 
   return (
     <div className="h-full flex flex-col text-[13px] max-w-[440px] mx-auto">
-      {/* drag strip for the overlay title bar */}
       <div onMouseDown={dragWindow} className="h-7 shrink-0 cursor-grab" />
 
-      {/* header (also draggable) */}
+      {/* header */}
       <div onMouseDown={dragWindow} className="px-5 flex items-center gap-3 cursor-grab">
-        <div className="w-11 h-11 -mt-1">
+        <div className="w-12 h-12 -mt-1 rounded-2xl bg-gradient-to-br from-violet/30 to-pink/10 border border-line flex items-center justify-center">
           <Mascot mood={mood} lookX={0.2} lookY={0.1} mouth={mouth.level} mouthRound={mouth.round} size={44} listeningLed={status === "listening"} />
         </div>
         <div className="flex-1">
-          <div className="font-display font-bold text-[17px] tracking-tight leading-none">
-            Byte<span className="text-pink">.</span>
+          <div className="font-display font-bold text-[19px] tracking-tight leading-none bg-gradient-to-r from-[#ffe3fb] via-pink to-violet bg-clip-text text-transparent">
+            Mewbit
           </div>
-          <div className="font-mono text-[10.5px] text-mute mt-1">your tiny hacker cat</div>
+          <div className="font-mono text-[10.5px] text-mute mt-1">tiny hacker cat · runs your mac</div>
         </div>
         <StatusPill status={status} busy={busy} />
       </div>
 
       {/* orb */}
-      <div className="flex flex-col items-center pt-5 pb-3">
-        <button
-          onClick={toggleAgent}
-          className="relative w-[108px] h-[108px] rounded-full outline-none cursor-pointer"
-          style={{ transform: `scale(${orbScale})`, transition: "transform 60ms linear" }}
-        >
-          {awake && <span className="absolute inset-0 rounded-full border-2 border-pink/60" style={{ animation: "pulse-ring 1.6s ease-out infinite" }} />}
-          <span
-            className="absolute inset-0 rounded-full"
-            style={{
-              background: awake
-                ? "radial-gradient(circle at 35% 30%, #ffd9f8 0%, #f7a8ee 25%, #b06ad8 60%, #2a1840 100%)"
-                : "radial-gradient(circle at 35% 30%, #3a3550 0%, #1b1a28 60%, #0d0d14 100%)",
-              boxShadow: awake ? "0 0 50px #b06ad877, inset 0 -8px 20px #0006" : "inset 0 -8px 20px #0008, 0 0 0 1px #2a2a3a",
-            }}
+      <div className="flex flex-col items-center pt-6 pb-3">
+        <div className="relative">
+          {/* soft halo */}
+          <div
+            className="absolute -inset-6 rounded-full blur-2xl transition-opacity duration-500"
+            style={{ background: "radial-gradient(circle, #b06ad8 0%, transparent 70%)", opacity: awake ? 0.55 : standby ? 0.18 : 0 }}
           />
-          <span className="absolute inset-0 flex items-center justify-center">
-            <MicIcon on={awake} />
-          </span>
-        </button>
-        <div className="font-mono text-[10.5px] text-mute mt-3">
-          {awake ? "tap to sleep" : "tap to wake"} · <kbd className="text-pink">⌥ Space</kbd>
+          <button
+            onClick={toggleAgent}
+            className="relative w-[112px] h-[112px] rounded-full outline-none cursor-pointer active:scale-95"
+            style={{ transform: `scale(${orbScale})`, transition: "transform 60ms linear" }}
+          >
+            {(awake || wakeChecking) && <span className="absolute inset-0 rounded-full border-2 border-pink/60" style={{ animation: "pulse-ring 1.6s ease-out infinite" }} />}
+            <span
+              className="absolute inset-0 rounded-full transition-all duration-500"
+              style={{
+                background: awake
+                  ? "radial-gradient(circle at 35% 30%, #ffd9f8 0%, #f7a8ee 25%, #b06ad8 60%, #2a1840 100%)"
+                  : "radial-gradient(circle at 35% 30%, #3a3550 0%, #1b1a28 60%, #0d0d14 100%)",
+                boxShadow: awake ? "0 0 50px #b06ad877, inset 0 -8px 20px #0006" : standby ? "inset 0 -8px 20px #0008, 0 0 0 1px #b06ad866" : "inset 0 -8px 20px #0008, 0 0 0 1px #2a2a3a",
+              }}
+            />
+            {/* specular */}
+            <span className="absolute left-[22%] top-[14%] w-[36%] h-[20%] rounded-full bg-white/25 blur-[6px]" />
+            <span className="absolute inset-0 flex items-center justify-center">
+              <MicIcon on={awake} />
+            </span>
+          </button>
         </div>
-        <HealthBar net={net} micLevel={micLevel} awake={awake} health={health} />
-        <button
-          onClick={() => {
-            const m = agentRef.current!.mic;
-            m.gateEnabled = !m.gateEnabled;
-            setNoiseFilter(m.gateEnabled);
-          }}
-          className="mt-1.5 px-2 py-0.5 rounded-md border border-line font-mono text-[10px] text-mute hover:text-white cursor-pointer"
-          title="Noise filter: blocks background noise. Turn off if Byte misses your words."
-        >
-          noise filter: <span style={{ color: noiseFilter ? "#39ff88" : "#8a8aa3" }}>{noiseFilter ? "on" : "off"}</span>
-        </button>
+        <div className="font-mono text-[10.5px] text-mute mt-4 text-center">
+          {awake ? (
+            "tap to sleep"
+          ) : standby ? (
+            <span>
+              {wakeChecking ? <span className="text-pink">hmm, was that me?…</span> : <>say <span className="text-pink">“hey Mewbit”</span></>}
+            </span>
+          ) : (
+            "tap to wake"
+          )}{" "}
+          · <kbd className="px-1 rounded bg-ink border border-line text-pink">⌥ Space</kbd>
+        </div>
+        <HealthBar net={net} micLevel={micLevel} awake={awake || standby} health={health} />
+        <div className="mt-2 flex gap-1.5">
+          <Chip
+            on={wakeOn}
+            onClick={() => setWakeOn((w) => !w)}
+            title="Listen for “hey Mewbit” while asleep"
+            label="wake word"
+          />
+          <Chip
+            on={noiseFilter}
+            onClick={() => {
+              const m = agentRef.current!.mic;
+              m.gateEnabled = !m.gateEnabled;
+              setNoiseFilter(m.gateEnabled);
+            }}
+            title="Blocks background noise. Turn off if Mewbit misses your words."
+            label="noise filter"
+          />
+        </div>
         {err && <div className="mt-2 mx-5 px-3 py-1.5 rounded-lg bg-[#ff7a9a22] border border-[#ff7a9a55] text-[#ffb3c4] font-mono text-[10.5px] break-all">{err}</div>}
       </div>
 
-      {/* transcript */}
-      <div ref={logRef} className="mx-4 flex-1 min-h-[90px] overflow-y-auto rounded-2xl bg-glass/70 border border-line p-3 space-y-1.5">
-        {lines.map((l, i) => (
-          <div
-            key={i}
-            className={
-              l.who === "sys"
-                ? "font-mono text-[10.5px] text-term/80"
-                : l.who === "user"
-                  ? "text-mute"
-                  : "text-[#f4e9ff]"
-            }
-          >
-            {l.who === "user" && <span className="font-mono text-[10px] text-mute/70 mr-1.5">you</span>}
-            {l.who === "byte" && <span className="font-mono text-[10px] text-pink mr-1.5">byte</span>}
-            {l.text}
-          </div>
-        ))}
+      {/* transcript as chat */}
+      <div ref={logRef} className="mx-4 flex-1 min-h-[90px] overflow-y-auto rounded-2xl bg-glass/60 border border-line p-3 flex flex-col gap-1.5 backdrop-blur">
+        {lines.map((l, i) =>
+          l.who === "sys" ? (
+            <div key={i} className="self-center max-w-[95%] text-center font-mono text-[10px] text-term/75 py-0.5">
+              {l.text}
+            </div>
+          ) : (
+            <motion.div
+              key={i}
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              className={
+                l.who === "user"
+                  ? "self-end max-w-[85%] px-3 py-1.5 rounded-2xl rounded-br-md bg-[#262636] text-[#d8d6e8]"
+                  : "self-start max-w-[85%] px-3 py-1.5 rounded-2xl rounded-bl-md bg-gradient-to-br from-violet/35 to-pink/20 border border-pink/20 text-[#f8efff]"
+              }
+            >
+              {l.text}
+            </motion.div>
+          ),
+        )}
       </div>
 
       {/* hands-free card */}
-      <div className="m-4 rounded-2xl bg-glass/70 border border-line overflow-hidden">
+      <div className="m-4 rounded-2xl bg-glass/60 border border-line overflow-hidden backdrop-blur">
         <div className="flex items-center gap-3 px-3.5 py-2.5">
+          <div className="w-8 h-8 rounded-xl bg-ink border border-line flex items-center justify-center text-[15px]">🖐</div>
           <div className="flex-1">
             <div className="font-semibold text-[13px]">Hands-free</div>
             <div className="font-mono text-[10px] text-mute">face + hands → cursor & gestures · <span className="text-pink">⌥⇧Space</span></div>
@@ -324,10 +377,10 @@ export function Panel() {
               sensitivity
               <input type="range" min={0.5} max={2} step={0.05} value={sens} onChange={(e) => setSens(Number(e.target.value))} className="flex-1 accent-[#f7a8ee]" />
             </div>
-            <div className="flex flex-wrap gap-1">
-              {["😉 L wink click", "😜 R wink right-click", "😌 eyes shut 1.5s = exit", "🖐 swipe ←→ desktops", "🖐 ↑ mission ctrl", "🖐 ↓ app exposé", "🖐 swipe again = close", "🤏 apps", "✋ spread desktop", "☝️ point", "👌 pinch click"].map(
+            <div className="grid grid-cols-2 gap-1">
+              {["😉 L wink · click", "😜 R wink · right-click", "😌 eyes shut 1.5s · exit", "🖐 ← → · desktops", "🖐 ↑ · mission ctrl", "🖐 ↓ · app exposé", "🖐 swipe again · close", "🤏 · apps", "✋ spread · desktop", "👌 pinch · click"].map(
                 (c) => (
-                  <span key={c} className="px-1.5 py-0.5 rounded-md bg-ink border border-line font-mono text-[9.5px] text-mute">
+                  <span key={c} className="px-1.5 py-1 rounded-md bg-ink border border-line font-mono text-[9.5px] text-mute truncate">
                     {c}
                   </span>
                 ),
@@ -337,6 +390,20 @@ export function Panel() {
         )}
       </div>
     </div>
+  );
+}
+
+function Chip({ on, onClick, title, label }: { on: boolean; onClick: () => void; title: string; label: string }) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      className="flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono text-[10px] cursor-pointer transition-colors"
+      style={{ borderColor: on ? "#39ff8855" : "#262636", color: on ? "#bfffd8" : "#8a8aa3", background: on ? "#39ff8812" : "transparent" }}
+    >
+      <span className="w-1.5 h-1.5 rounded-full" style={{ background: on ? "#39ff88" : "#4a4a5e" }} />
+      {label}
+    </button>
   );
 }
 
@@ -418,7 +485,7 @@ function HealthBar({ net, micLevel, awake, health }: { net: Net; micLevel: numbe
   const bars = net.state === "good" ? 3 : net.state === "ok" ? 2 : net.state === "weak" ? 1 : 0;
   const warn =
     net.state === "offline"
-      ? "No internet — Byte can't hear you right now"
+      ? "No internet — Mewbit can't hear you right now"
       : health.micDead
         ? "Mic stopped sending audio — tap the orb twice to restart it"
         : health.slow

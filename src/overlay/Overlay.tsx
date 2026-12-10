@@ -75,7 +75,7 @@ export function Overlay() {
       if (e.key === "t") {
         cancelAnimationFrame(talkRaf);
         const t0 = performance.now();
-        send("bubble", { who: "byte", text: "Hiii! I'm Byte, your tiny hacker cat. Want me to open something? nyaa~" });
+        send("bubble", { who: "byte", text: "Hiii! I'm Mewbit, your tiny hacker cat. Want me to open something? nyaa~" });
         const loop = (now: number) => {
           const t = (now - t0) / 1000;
           const syll = Math.max(0, Math.sin(t * 13) * 0.6 + Math.sin(t * 5.3) * 0.4);

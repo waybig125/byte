@@ -32,7 +32,7 @@ pub fn run() {
             let _ = gs.register(Shortcut::new(Some(Modifiers::ALT), Code::Space));
             let _ = gs.register(Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space));
 
-            // Hide our own windows from screen captures so the agent never sees Byte itself.
+            // Hide our own windows from screen captures so the agent never sees Mewbit itself.
             for label in ["overlay", "panel"] {
                 if let Some(w) = app.get_webview_window(label) {
                     let _ = w.set_content_protected(true);
@@ -87,5 +87,5 @@ pub fn run() {
             system::activate_pid,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Byte");
+        .expect("error while running Mewbit");
 }
