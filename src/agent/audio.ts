@@ -21,6 +21,11 @@ export class Mic {
   level = 0;
   /** performance.now() of the last audio chunk captured — if this goes stale, the mic is dead */
   lastChunkAt = 0;
+  /** Noise gate: learned background level + how far above it speech must be. */
+  noiseFloor = 0.004;
+  gateRatio = 3.2;
+  gateOpen = false;
+  private gateUntil = 0;
 
   async start(onChunk: (b64: string) => void) {
     this.stream = await navigator.mediaDevices.getUserMedia({
@@ -33,10 +38,19 @@ export class Mic {
     this.node.port.onmessage = (e) => {
       const pcm = new Int16Array(e.data as ArrayBuffer);
       let s = 0;
-      for (let i = 0; i < pcm.length; i += 8) s += Math.abs(pcm[i]);
-      this.level = Math.min(1, (s / (pcm.length / 8) / 32768) * 6);
-      this.lastChunkAt = performance.now();
-      onChunk(b64FromBuffer(e.data));
+      for (let i = 0; i < pcm.length; i += 4) s += (pcm[i] / 32768) ** 2;
+      const rms = Math.sqrt(s / (pcm.length / 4));
+      const now = performance.now();
+      this.lastChunkAt = now;
+      // adaptive noise floor: falls quickly to quiet levels, rises slowly (so speech doesn't raise it)
+      this.noiseFloor = rms < this.noiseFloor ? this.noiseFloor * 0.8 + rms * 0.2 : this.noiseFloor * 0.995 + rms * 0.005;
+      this.noiseFloor = Math.max(0.002, Math.min(0.05, this.noiseFloor));
+      if (rms > Math.max(0.012, this.noiseFloor * this.gateRatio)) this.gateUntil = now + 450; // hangover keeps word endings
+      this.gateOpen = now < this.gateUntil;
+      this.level = this.gateOpen ? Math.min(1, rms * 9) : 0;
+      // gate closed -> send digital silence (keeps the stream + Gemini's end-of-speech detection working)
+      if (!this.gateOpen) pcm.fill(0);
+      onChunk(b64FromBuffer(pcm.buffer));
     };
     src.connect(this.node);
     // keep the graph pulling without making noise

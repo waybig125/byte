@@ -1,4 +1,4 @@
-import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from "@google/genai";
+import { EndSensitivity, GoogleGenAI, Modality, StartSensitivity, type LiveServerMessage, type Session } from "@google/genai";
 import { invoke } from "@tauri-apps/api/core";
 import { Mic, Speaker } from "./audio";
 import { functionDeclarations, runTool, trackFrontmost, type ToolHost } from "./tools";
@@ -133,6 +133,15 @@ export class ByteAgent {
         tools: [{ functionDeclarations: functionDeclarations as any }],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
+        // Live defaults to HIGH start sensitivity (any noise = speech). LOW needs clear speech.
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+            endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+            prefixPaddingMs: 200,
+            silenceDurationMs: 700,
+          },
+        },
       },
       callbacks: {
         onopen: () => {
